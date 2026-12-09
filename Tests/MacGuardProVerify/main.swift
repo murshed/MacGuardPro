@@ -118,6 +118,14 @@ check(marked[0].isAllowlisted, "path allowlist marks finding")
 check(marked[1].isAllowlisted, "hash allowlist marks finding")
 check(!marked[2].isAllowlisted, "unlisted finding stays unmarked")
 
+let exclContext = ScanContext(excludedPaths: ["/tmp/other.bin"])
+let (_, afterExcl) = try! await coordinator.scan(context: exclContext)
+check(afterExcl.count == 2 && !afterExcl.contains { $0.filePath == "/tmp/other.bin" }, "excluded path drops finding")
+
+let dirContext = ScanContext(excludedPaths: ["/tmp/"])
+let (_, dirExcluded) = try! await coordinator.scan(context: dirContext)
+check(dirExcluded.isEmpty, "excluded directory drops findings beneath it")
+
 // MARK: - Scanner fixtures (real scan roots under $HOME, cleaned up after)
 
 let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
