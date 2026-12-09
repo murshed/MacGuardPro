@@ -1,0 +1,774 @@
+import AppKit
+import Foundation
+import MacGuardPro
+import SwiftUI
+
+// MARK: - UI entry point
+
+/// SwiftUI front-end for MacGuard Pro, hosted in an AppKit window from the
+/// CLI binary (no app bundle required for development use).
+///
+/// State is managed with ObservableObject/@Published only: the @State-family
+/// property wrappers are implemented as macros in this SDK and the
+/// SwiftUIMacros plugin is unavailable in the CommandLineTools toolchain
+/// (verified: "external macro implementation type 'SwiftUIMacros.StateMacro'
+/// could not be found"). Bindings are constructed manually instead.
+enum MacGuardUI {
+    @MainActor
+    static func run() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+
+        let model = MacGuardViewModel()
+        let rootView = MacGuardRootView(model: model)
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 940, height: 660),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "MacGuard Pro"
+        window.contentView = hostingView
+        if let contentView = window.contentView {
+            NSLayoutConstraint.activate([
+                hostingView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                hostingView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                hostingView.topAnchor.constraint(equalTo: contentView.topAnchor),
+                hostingView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            ])
+        }
+        let delegate = UIWindowDelegate()
+        window.delegate = delegate
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        app.activate(ignoringOtherApps: true)
+        app.run()
+    }
+}
+
+final class UIWindowDelegate: NSObject, NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        NSApp.terminate(nil)
+    }
+}
+
+struct ScannerCountEntry: Identifiable {
+    var id: String { name }
+    let name: String
+    let count: Int
+}
+
+struct SignatureMatchEntry: Identifiable {
+    let id = UUID()
+    let name: String
+    let severity: ThreatSeverity
+    let findingTitle: String
+    let scannerID: String
+}
+
+struct PathStatusEntry: Identifiable {
+    var id: String { path }
+    let path: String
+    let readable: Bool
+}
+
+// MARK: - View model
+
+@MainActor
+final class MacGuardViewModel: ObservableObject {
+    @Published var findings: [ScanFindingRecord] = []
+    @Published var sessions: [ScanSession] = []
+    @Published var quarantineRecords: [QuarantineRecord] = []
+    @Published var allowlistEntries: [AllowlistEntry] = []
+    @Published var isScanning = false
+    @Published var statusText = "Ready"
+    @Published var modeName = "quick"
+    @Published var customPath = ""
+    @Published var severityFilter: ThreatSeverity?
+    @Published var selectedTab = 0
+    @Published var newAllowlistPath = ""
+    @Published var pathStatuses: [PathStatusEntry] = []
+    @Published var hasFullDiskAccess = false
+    @Published var signatureCount = 0
+    @Published var signatureMatches: [SignatureMatchEntry] = []
+    @Published var settingsEntries: [AppSettings] = []
+    @Published var newSettingKey = ""
+    @Published var newSettingValue = ""
+    @Published var launchAgentInstalled = false
+
+    init() {
+        reload()
+    }
+
+    func reload() {
+        let pm = PersistenceManager.shared
+        findings = pm.loadFindings()
+        sessions = pm.loadSessions().sorted { $0.startDate > $1.startDate }
+        quarantineRecords = pm.loadQuarantine()
+        allowlistEntries = pm.loadAllowlist()
+        
+        // Permissions (Full Disk Access heuristic + per-path readability)
+        let permissionManager = PermissionManager.shared
+        hasFullDiskAccess = permissionManager.hasFullDiskAccess
+        pathStatuses = permissionManager.pathStatuses().map { PathStatusEntry(path: $0.path, readable: $0.readable) }
+        
+        // Signatures: bundled set merged with any downloaded feed.
+        let sigDB = SignatureDatabase()
+        let sigDir = NSHomeDirectory() + "/Library/Application Support/MacGuardPro/Signatures"
+        if FileManager.default.fileExists(atPath: sigDir) {
+            sigDB.loadSignatures(from: URL(filePath: sigDir))
+        }
+        signatureCount = sigDB.count
+        var matches: [SignatureMatchEntry] = []
+        for finding in findings {
+            for sig in sigDB.matches(finding) {
+                matches.append(SignatureMatchEntry(name: sig.name, severity: sig.severity, findingTitle: finding.title, scannerID: finding.scannerID))
+            }
+        }
+        signatureMatches = matches
+        
+        settingsEntries = pm.loadSettings().sorted { $0.key < $1.key }
+        launchAgentInstalled = FileManager.default.fileExists(atPath: launchAgentPath)
+    }
+    
+    var launchAgentPath: String {
+        NSHomeDirectory() + "/Library/LaunchAgents/com.macguardpro.scheduler.plist"
+    }
+    
+    func saveSetting() {
+        let key = newSettingKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else {
+            statusText = "Setting key is required"
+            return
+        }
+        PersistenceManager.shared.setSetting(key: key, value: newSettingValue)
+        newSettingKey = ""
+        newSettingValue = ""
+        statusText = "Saved setting \\(key)"
+        reload()
+    }
+    
+    func deleteSetting(_ entry: AppSettings) {
+        PersistenceManager.shared.deleteSetting(key: entry.key)
+        statusText = "Deleted setting \\(entry.key)"
+        reload()
+    }
+    
+    func installLaunchAgent() {
+        let scheduler = ScanScheduler(coordinator: ScanCoordinator(scanners: MacGuardProCLI.scanners(for: .scheduled)))
+        do {
+            try scheduler.writeLaunchAgent(plistPath: launchAgentPath)
+            statusText = "LaunchAgent plist written (not loaded)"
+        } catch {
+            statusText = "Install failed: \\(error)"
+        }
+        reload()
+    }
+    
+    func exportToDownloads(format: ExportFormat) {
+        let findings = PersistenceManager.shared.loadFindings()
+        guard !findings.isEmpty else {
+            statusText = "No findings to export"
+            return
+        }
+        do {
+            let data = try ReportExporter.export(findings, format: format)
+            let dir = NSHomeDirectory() + "/Downloads/MacGuardProReports"
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let name: String
+            switch format {
+            case .json: name = "macguard-report.json"
+            case .csv: name = "macguard-report.csv"
+            case .pdf: name = "macguard-report.pdf"
+            }
+            let dest = dir + "/" + name
+            try data.write(to: URL(filePath: dest))
+            statusText = "Wrote \\(dest)"
+        } catch {
+            statusText = "Export failed: \\(error)"
+        }
+    }
+    
+    func openFullDiskSettings() {
+        PermissionManager.shared.requestFullDiskAccess()
+    }
+    
+    var severityCounts: [ThreatSeverity: Int] {
+        Dictionary(grouping: findings, by: \.severity).mapValues { $0.count }
+    }
+    
+    var scannerCounts: [ScannerCountEntry] {
+        Dictionary(grouping: findings, by: \.scannerID)
+            .map { ScannerCountEntry(name: $0.key, count: $0.value.count) }
+            .sorted { $0.count > $1.count }
+    }
+    
+    var criticalHighCount: Int {
+        findings.filter { $0.severity == .critical || $0.severity == .high }.count
+    }
+    
+    var allowlistedCount: Int {
+        findings.filter(\.isAllowlisted).count
+    }
+
+    var filteredFindings: [ScanFindingRecord] {
+        guard let severityFilter else { return findings }
+        return findings.filter { $0.severity == severityFilter }
+    }
+
+    func runScan() {
+        guard !isScanning else { return }
+        let mode = ScanMode(rawValue: modeName) ?? .quick
+        let path = customPath.trimmingCharacters(in: .whitespaces)
+        if mode == .custom && path.isEmpty {
+            statusText = "Custom mode needs a folder path"
+            return
+        }
+        isScanning = true
+        statusText = "Scanning (\(mode.displayName))…"
+        Task {
+            let coordinator = ScanCoordinator(scanners: MacGuardProCLI.scanners(for: mode))
+            let entries = PersistenceManager.shared.loadAllowlist()
+            let context = ScanContext(
+                mode: mode,
+                allowlistedPaths: Set(entries.map(\.path).filter { !$0.isEmpty }),
+                allowlistedHashes: Set(entries.compactMap(\.sha256)),
+                customPath: mode == .custom ? path : nil
+            )
+            do {
+                let (session, scanned) = try await coordinator.scan(context: context)
+                PersistenceManager.shared.addSession(session)
+                PersistenceManager.shared.saveFindings(scanned.map { ScanFindingRecord(from: $0) })
+                let allowed = scanned.filter(\.isAllowlisted).count
+                statusText = "Scan complete: \(scanned.count) finding(s) (\(allowed) allowlisted)"
+                reload()
+            } catch {
+                statusText = "Scan failed: \(error)"
+            }
+            isScanning = false
+        }
+    }
+
+    func quarantineFinding(_ finding: ScanFindingRecord) {
+        guard let path = finding.filePath else {
+            statusText = "Finding has no file path"
+            return
+        }
+        if PersistenceManager.shared.quarantineFile(at: path, reason: "finding: \(finding.title) [\(finding.severity.rawValue)]") {
+            statusText = "Quarantined \(path)"
+            reload()
+        } else {
+            statusText = "Quarantine failed for \(path)"
+        }
+    }
+
+    func restoreQuarantine(_ record: QuarantineRecord) {
+        statusText = PersistenceManager.shared.restoreQuarantine(id: record.id)
+            ? "Restored \(record.originalPath ?? record.id.uuidString)"
+            : "Restore failed"
+        reload()
+    }
+
+    func deleteQuarantine(_ record: QuarantineRecord) {
+        statusText = PersistenceManager.shared.deleteQuarantineItem(id: record.id)
+            ? "Deleted quarantine entry"
+            : "Delete failed"
+        reload()
+    }
+
+    func allowlistFinding(_ finding: ScanFindingRecord) {
+        guard let sha = finding.sha256 else {
+            statusText = "Finding has no SHA-256 to allowlist"
+            return
+        }
+        PersistenceManager.shared.addToAllowlist(AllowlistEntry(path: "", reason: "finding: \(finding.title)", sha256: sha))
+        statusText = "Allowlisted hash \(String(sha.prefix(12)))…"
+        reload()
+    }
+
+    func addAllowlistPath() {
+        let path = newAllowlistPath.trimmingCharacters(in: .whitespaces)
+        guard !path.isEmpty else { return }
+        PersistenceManager.shared.addToAllowlist(AllowlistEntry(path: path, reason: "via UI"))
+        newAllowlistPath = ""
+        statusText = "Allowlisted \(path)"
+        reload()
+    }
+
+    func removeAllowlist(_ entry: AllowlistEntry) {
+        PersistenceManager.shared.removeFromAllowlist(id: entry.id)
+        statusText = "Removed allowlist entry"
+        reload()
+    }
+
+    func exportReports() {
+        do {
+            try MacGuardProCLI.writeReports(PersistenceManager.shared.loadFindings())
+            statusText = "Reports exported to current directory"
+        } catch {
+            statusText = "Export failed: \(error)"
+        }
+    }
+}
+
+// MARK: - Views
+
+struct MacGuardRootView: View {
+    @ObservedObject var model: MacGuardViewModel
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            NavigationSplitView {
+                List(selection: Binding<Int?>(
+                    get: { model.selectedTab },
+                    set: { if let value = $0 { model.selectedTab = value } }
+                )) {
+                    Label("Overview", systemImage: "square.grid.2x2").tag(0)
+                    Label("Findings", systemImage: "list.bullet").tag(1)
+                    Label("History", systemImage: "clock.arrow.circlepath").tag(2)
+                    Label("Quarantine", systemImage: "exclamationmark.shield").tag(3)
+                    Label("Allowlist", systemImage: "checkmark.shield").tag(4)
+                    Label("Permissions", systemImage: "lock.shield").tag(5)
+                    Label("Signatures", systemImage: "signature").tag(6)
+                    Label("Reports", systemImage: "doc.text").tag(7)
+                    Label("Schedule", systemImage: "calendar").tag(8)
+                    Label("Settings", systemImage: "gearshape").tag(9)
+                    Label("About", systemImage: "info.circle").tag(10)
+                }
+                .navigationTitle("MacGuard Pro")
+                .frame(minWidth: 170, idealWidth: 210)
+            } detail: {
+                Group {
+                    switch model.selectedTab {
+                    case 1:
+                        findingsTab()
+                    case 2:
+                        historyTab()
+                    case 3:
+                        quarantineTab()
+                    case 4:
+                        allowlistTab()
+                    case 5:
+                        permissionsTab()
+                    case 6:
+                        signaturesTab()
+                    case 7:
+                        reportsTab()
+                    case 8:
+                        scheduleTab()
+                    case 9:
+                        settingsTab()
+                    case 10:
+                        aboutTab()
+                    default:
+                        overviewTab()
+                    }
+                }
+            }
+            statusBar
+        }
+        .padding(12)
+        .frame(minWidth: 760, minHeight: 520)
+    }
+    
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("MacGuard Pro")
+                .font(.largeTitle)
+                .bold()
+            HStack(spacing: 8) {
+                Picker("Mode", selection: Binding(
+                    get: { model.modeName },
+                    set: { model.modeName = $0 }
+                )) {
+                    ForEach(ScanMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode.rawValue)
+                    }
+                }
+                .frame(width: 170)
+                if model.modeName == "custom" {
+                    TextField("Folder to scan", text: Binding(
+                        get: { model.customPath },
+                        set: { model.customPath = $0 }
+                    ))
+                    .frame(width: 280)
+                }
+                Button(action: { model.runScan() }) {
+                    if model.isScanning {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(model.isScanning ? "Scanning…" : "Run Scan")
+                }
+                .disabled(model.isScanning)
+                Button("Export Reports") { model.exportReports() }
+                Button("Reload") { model.reload() }
+            }
+        }
+    }
+    
+    private func findingsTab() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Findings (\(model.filteredFindings.count) of \(model.findings.count))")
+                    .bold()
+                Spacer()
+                Picker("Severity", selection: Binding(
+                    get: { model.severityFilter?.rawValue ?? "all" },
+                    set: { model.severityFilter = ThreatSeverity(rawValue: $0) }
+                )) {
+                    Text("All").tag("all")
+                    ForEach(ThreatSeverity.allCases, id: \.self) { severity in
+                        Text(severity.rawValue).tag(severity.rawValue)
+                    }
+                }
+                .frame(width: 160)
+            }
+            List(model.filteredFindings, id: \.id) { finding in
+                HStack(alignment: .top, spacing: 8) {
+                    Circle()
+                        .fill(color(for: finding.severity))
+                        .frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(finding.title).bold()
+                        Text("\(finding.scannerID) · \(finding.severity.rawValue) · \(finding.recommendedAction.rawValue)\(finding.isAllowlisted ? " · allowlisted" : "")")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(finding.detail)
+                            .font(.caption)
+                        if let path = finding.filePath {
+                            Text(path)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Spacer()
+                    VStack(spacing: 4) {
+                        if finding.filePath != nil {
+                            Button("Quarantine") { model.quarantineFinding(finding) }
+                        }
+                        if finding.sha256 != nil && !finding.isAllowlisted {
+                            Button("Allowlist Hash") { model.allowlistFinding(finding) }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+    
+    private func historyTab() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Scan Sessions (\(model.sessions.count))").bold()
+            List(model.sessions, id: \.sessionId) { session in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.sessionId.uuidString)
+                        .font(.system(.body, design: .monospaced))
+                    Text("\(dateText(session.startDate)) · findings=\(session.findingsCount) · status=\(session.status.rawValue) · scanners=\(session.scannerModules.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+    
+    private func quarantineTab() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Quarantined Files (\(model.quarantineRecords.count))").bold()
+            if model.quarantineRecords.isEmpty {
+                Text("Quarantine is empty.").foregroundColor(.secondary)
+            } else {
+                List(model.quarantineRecords, id: \.id) { record in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(record.originalPath ?? "?").bold()
+                            Text("\(record.detectionReason) · status=\(record.status.rawValue)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            if let sha = record.sha256 {
+                                Text("sha256: \(String(sha.prefix(16)))…")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if record.status.rawValue == "quarantined" {
+                            Button("Restore") { model.restoreQuarantine(record) }
+                        }
+                        Button("Delete") { model.deleteQuarantine(record) }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+    
+    private func allowlistTab() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Allowlist (\(model.allowlistEntries.count))").bold()
+            HStack {
+                TextField("Path to allowlist", text: Binding(
+                    get: { model.newAllowlistPath },
+                    set: { model.newAllowlistPath = $0 }
+                ))
+                .frame(width: 420)
+                Button("Add") { model.addAllowlistPath() }
+            }
+            if model.allowlistEntries.isEmpty {
+                Text("Allowlist is empty.").foregroundColor(.secondary)
+            } else {
+                List(model.allowlistEntries, id: \.id) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.path.isEmpty ? "sha256: \(entry.sha256 ?? "?")" : entry.path).bold()
+                            if !entry.reason.isEmpty {
+                                Text(entry.reason)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Remove") { model.removeAllowlist(entry) }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+    
+    private func overviewTab() -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Overview").font(.title2).bold()
+            HStack(spacing: 12) {
+                statCard("Findings", value: "\(model.findings.count)")
+                statCard("Critical + High", value: "\(model.criticalHighCount)")
+                statCard("Allowlisted", value: "\(model.allowlistedCount)")
+                statCard("Quarantined", value: "\(model.quarantineRecords.count)")
+                statCard("Sessions", value: "\(model.sessions.count)")
+                statCard("Sig. matches", value: "\(model.signatureMatches.count)")
+            }
+            HStack(alignment: .top, spacing: 32) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("By severity").bold()
+                    ForEach(ThreatSeverity.allCases, id: \.self) { severity in
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(color(for: severity))
+                                .frame(width: 10, height: 10)
+                            Text(severity.rawValue).frame(width: 70, alignment: .leading)
+                            Text("\(model.severityCounts[severity, default: 0])")
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("By scanner (top 8)").bold()
+                    ForEach(model.scannerCounts.prefix(8)) { entry in
+                        HStack(spacing: 6) {
+                            Text(entry.name).frame(width: 180, alignment: .leading)
+                            Text("\(entry.count)")
+                        }
+                    }
+                }
+                Spacer()
+            }
+            if let session = model.sessions.first {
+                Text("Latest session: \(session.sessionId.uuidString) · \(dateText(session.startDate)) · \(session.findingsCount) findings · \(session.status.rawValue)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+        }
+    }
+    
+    private func statCard(_ label: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value).font(.title2).bold()
+            Text(label).font(.caption).foregroundColor(.secondary)
+        }
+        .padding(10)
+        .frame(minWidth: 105)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .cornerRadius(8)
+    }
+    
+    private func permissionsTab() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Permissions").font(.title2).bold()
+            Text("Full Disk Access (heuristic): \(model.hasFullDiskAccess ? "likely granted" : "NOT granted")")
+            if !model.hasFullDiskAccess {
+                Text("Grant in System Settings → Privacy & Security → Full Disk Access, then restart. The per-path list below shows what this process can actually read.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Button("Open Full Disk Access Settings") { model.openFullDiskSettings() }
+            Text("Scan-path readability").bold()
+            List(model.pathStatuses) { status in
+                HStack {
+                    Text(status.readable ? "OK" : "NO")
+                        .foregroundColor(status.readable ? .green : .red)
+                        .frame(width: 30, alignment: .leading)
+                    Text(status.path).font(.system(.body, design: .monospaced))
+                }
+            }
+            Text("Heuristic only: readability depends on TCC grants for the terminal or app launching MacGuard Pro.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+    
+    private func signaturesTab() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Threat Signatures").font(.title2).bold()
+            Text("\(model.signatureCount) signature(s) loaded (bundled + downloaded feed, duplicates by id skipped)")
+                .foregroundColor(.secondary)
+            if model.signatureMatches.isEmpty {
+                Text("No signature matches against current findings.").foregroundColor(.secondary)
+            } else {
+                Text("Matches (\(model.signatureMatches.count))").bold()
+                List(model.signatureMatches) { match in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(color(for: match.severity))
+                            .frame(width: 10, height: 10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(match.name).bold()
+                            Text("\(match.findingTitle) · \(match.scannerID) · \(match.severity.rawValue)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            Text("Download more signatures from the CLI: MacGuardProCLI signatures update <url>")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+    }
+    
+    private func reportsTab() -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Reports").font(.title2).bold()
+            Text("\(model.findings.count) finding(s) ready to export. Files are written to ~/Downloads/MacGuardProReports/.")
+                .foregroundColor(.secondary)
+            HStack(spacing: 10) {
+                Button("Export JSON") { model.exportToDownloads(format: .json) }
+                Button("Export CSV") { model.exportToDownloads(format: .csv) }
+                Button("Export PDF") { model.exportToDownloads(format: .pdf) }
+            }
+            Text("The CLI `export [format]` writes the same reports to the current directory, and the header Export Reports button writes all three formats there too.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+    }
+    
+    private func scheduleTab() -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Schedule").font(.title2).bold()
+            Text("LaunchAgent plist: \\(launchAgentStatus)")
+            Text(model.launchAgentPath)
+                .font(.system(.body, design: .monospaced))
+                .foregroundColor(.secondary)
+            Button("Write LaunchAgent Plist") { model.installLaunchAgent() }
+            Text("The plist schedules a daily 02:00 scan. It is written but not loaded automatically; to activate it:")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Text("launchctl bootstrap gui/$(id -u) \\(model.launchAgentPath)")
+                .font(.system(.caption, design: .monospaced))
+            Text("For ad-hoc timers without a daemon, use the CLI: MacGuardProCLI schedule <seconds> [mode] [path]")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+    }
+    
+    private var launchAgentStatus: String {
+        model.launchAgentInstalled ? "installed (on disk)" : "not installed"
+    }
+    
+    private func settingsTab() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Settings").font(.title2).bold()
+            HStack(spacing: 8) {
+                TextField("Key", text: Binding(
+                    get: { model.newSettingKey },
+                    set: { model.newSettingKey = $0 }
+                ))
+                .frame(width: 220)
+                TextField("Value", text: Binding(
+                    get: { model.newSettingValue },
+                    set: { model.newSettingValue = $0 }
+                ))
+                .frame(width: 280)
+                Button("Save") { model.saveSetting() }
+            }
+            if model.settingsEntries.isEmpty {
+                Text("No settings stored.").foregroundColor(.secondary)
+            } else {
+                List(model.settingsEntries, id: \.id) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.key).bold()
+                            Text(entry.value)
+                        }
+                        Spacer()
+                        Text(dateText(entry.updatedAt))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Button("Delete") { model.deleteSetting(entry) }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            Spacer()
+        }
+    }
+    
+    private func aboutTab() -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("About MacGuard Pro").font(.title2).bold()
+            Text("Version 1.0.0 (dev build)")
+            Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
+                .frame(maxWidth: 640, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Data: \\(model.findings.count) findings · \\(model.sessions.count) sessions · \\(model.quarantineRecords.count) quarantined · \\(model.allowlistEntries.count) allowlist entries · \\(model.signatureCount) signatures")
+                Text("Storage: ~/Library/Application Support/MacGuardPro/")
+                Text("Full Disk Access is required for complete scans — see the Permissions tab.")
+            }
+            .foregroundColor(.secondary)
+            Spacer()
+        }
+    }
+    
+    private var statusBar: some View {
+        HStack {
+            Text(model.statusText)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Text("\(model.findings.count) findings · \(model.quarantineRecords.count) quarantined")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+    
+    private func color(for severity: ThreatSeverity) -> Color {
+        switch severity {
+        case .critical: return .red
+        case .high: return .orange
+        case .medium: return .yellow
+        case .low: return .blue
+        case .info: return .gray
+        }
+    }
+    
+    private func dateText(_ date: Date) -> String {
+        DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
+    }
+}

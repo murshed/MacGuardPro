@@ -1,0 +1,82 @@
+[
+  {
+    "id": "11111111-1111-1111-1111-111111111111",
+    "name": "xmrig-miner",
+    "pattern": "xmrig",
+    "category": "cryptominer",
+    "severity": "critical",
+    "description": "Known cryptomining payload XMRig",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "22222222-2222-2222-2222-222222222222",
+    "name": "generic-cryptominer",
+    "pattern": "cryptominer",
+    "category": "cryptominer",
+    "severity": "critical",
+    "description": "Generic cryptominer binary name pattern",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "33333333-3333-3333-3333-333333333333",
+    "name": "launchagents-persistence",
+    "pattern": "LaunchAgents",
+    "category": "unauthorizedPersistence",
+    "severity": "low",
+    "description": "Per-user LaunchAgent persistence mechanism; verify the item is expected",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "44444444-4444-4444-4444-444444444444",
+    "name": "launchdaemons-persistence",
+    "pattern": "LaunchDaemons",
+    "category": "unauthorizedPersistence",
+    "severity": "medium",
+    "description": "System LaunchDaemon persistence mechanism; verify the item is expected",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "55555555-5555-5555-5555-555555555555",
+    "name": "tmp-execution",
+    "pattern": "/tmp/",
+    "category": "suspiciousProcess",
+    "severity": "medium",
+    "description": "Executable running from a temporary directory",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "66666666-6666-6666-6666-666666666666",
+    "name": "netcat-reverse-shell",
+    "pattern": "netcat",
+    "category": "networkAnomaly",
+    "severity": "high",
+    "description": "Netcat usage consistent with a reverse shell",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "77777777-7777-7777-7777-777777777777",
+    "name": "keylogger-suspicion",
+    "pattern": "keylogger",
+    "category": "keylogger",
+    "severity": "high",
+    "description": "Known keylogger name pattern",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  },
+  {
+    "id": "88888888-8888-8888-8888-888888888888",
+    "name": "credential-access-pattern",
+    "pattern": "credential",
+    "category": "credentialStealer",
+    "severity": "high",
+    "description": "Credential access or theft pattern",
+    "source": "MacGuardPro bundled",
+    "lastUpdated": "2026-12-01T00:00:00Z"
+  }
+]
