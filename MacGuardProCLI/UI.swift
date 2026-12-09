@@ -232,8 +232,11 @@ final class MacGuardViewModel: ObservableObject {
         Task {
             let coordinator = ScanCoordinator(scanners: MacGuardProCLI.scanners(for: mode))
             let entries = PersistenceManager.shared.loadAllowlist()
+            let excludedSetting = PersistenceManager.shared.getSetting(key: "scan.excludePaths") ?? ""
+            let excludedPaths = Set(excludedSetting.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
             let context = ScanContext(
                 mode: mode,
+                excludedPaths: excludedPaths,
                 allowlistedPaths: Set(entries.map(\.path).filter { !$0.isEmpty }),
                 allowlistedHashes: Set(entries.compactMap(\.sha256)),
                 customPath: mode == .custom ? path : nil

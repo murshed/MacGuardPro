@@ -33,7 +33,9 @@ public actor ScanCoordinator {
             }
         }
         
-        let marked = allFindings.map { markIfAllowlisted($0, context: context) }
+        let marked = allFindings
+            .filter { !isExcluded($0.filePath, context: context) }
+            .map { markIfAllowlisted($0, context: context) }
         
         session.endDate = Date()
         session.status = .completed
@@ -42,6 +44,15 @@ public actor ScanCoordinator {
         session.scannerModules = scanners.map { $0.id }
         
         return (session, marked)
+    }
+    
+    private func isExcluded(_ path: String?, context: ScanContext) -> Bool {
+        guard let path, !context.excludedPaths.isEmpty else { return false }
+        for excluded in context.excludedPaths {
+            let trimmed = excluded.hasSuffix("/") ? String(excluded.dropLast()) : excluded
+            if path == trimmed || path.hasPrefix(trimmed + "/") { return true }
+        }
+        return false
     }
     
     private func markIfAllowlisted(_ finding: ScanFinding, context: ScanContext) -> ScanFinding {

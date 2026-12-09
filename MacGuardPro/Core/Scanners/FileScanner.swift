@@ -82,6 +82,7 @@ public struct FileScanner: SecurityScanner {
     
     private func scanDirectory(_ path: String, context: ScanContext) async throws -> [ScanFinding] {
         var results: [ScanFinding] = []
+        if isExcluded(path, context: context) { return results }
         
         if !FileManager.default.isReadableFile(atPath: path) && !FileManager.default.fileExists(atPath: path) {
             let finding = ScanFinding(
@@ -110,6 +111,7 @@ public struct FileScanner: SecurityScanner {
                 }
                 
                 let itemPath = (path as NSString).appendingPathComponent(item)
+                if isExcluded(itemPath, context: context) { continue }
                 
                 if item.hasSuffix(".php") {
                     results.append(contentsOf: try await scanPHPFile(itemPath, context: context))
@@ -358,6 +360,14 @@ public struct FileScanner: SecurityScanner {
         }
         
         return results
+    }
+    
+    private func isExcluded(_ path: String, context: ScanContext) -> Bool {
+        for excluded in context.excludedPaths {
+            let trimmed = excluded.hasSuffix("/") ? String(excluded.dropLast()) : excluded
+            if path == trimmed || path.hasPrefix(trimmed + "/") { return true }
+        }
+        return false
     }
     
     private func sha256OfFile(_ path: String) throws -> String? {

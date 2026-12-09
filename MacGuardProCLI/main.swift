@@ -33,6 +33,8 @@ struct MacGuardProCLI {
             try runInstallSchedule()
         case "signatures":
             try await runSignatures(rest)
+        case "settings":
+            try runSettings(rest)
         case "schedule":
             try await runSchedule(rest)
         case "ui":
@@ -110,6 +112,7 @@ struct MacGuardProCLI {
           install-schedule          Write a LaunchAgent plist for a daily 02:00 scan
           signatures [dir]        Load threat-intel signatures and match against persisted findings
           signatures update <url> Download signature feed JSON into Application Support (merged with bundled)
+          settings [list|get|set|delete] Manage key-value settings; scan.excludePaths (comma-separated) is honored by scans
           help                      Show this help
         """)
     }
@@ -156,7 +159,9 @@ struct MacGuardProCLI {
         let entries = PersistenceManager.shared.loadAllowlist()
         let allowlistedPaths = Set(entries.map(\.path).filter { !$0.isEmpty })
         let allowlistedHashes = Set(entries.compactMap(\.sha256))
-        let context = ScanContext(mode: mode, allowlistedPaths: allowlistedPaths, allowlistedHashes: allowlistedHashes, customPath: customPath)
+        let excludedSetting = PersistenceManager.shared.getSetting(key: "scan.excludePaths") ?? ""
+        let excludedPaths = Set(excludedSetting.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        let context = ScanContext(mode: mode, excludedPaths: excludedPaths, allowlistedPaths: allowlistedPaths, allowlistedHashes: allowlistedHashes, customPath: customPath)
         print("MacGuard Pro \u{2014} macOS Security Scanner")
         let pathSuffix = customPath.map { " (" + $0 + ")" } ?? ""
         print("Running " + mode.displayName + " with built-in scanners..." + pathSuffix)
@@ -467,6 +472,39 @@ struct MacGuardProCLI {
         FileHandle.standardOutput.write(Data("Scheduled \(mode.displayName) scans every \(seconds)s. Ctrl-C to stop.\n".utf8))
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    static func runSettings(_ args: [String]) throws {
+        let manager = PersistenceManager.shared
+        let sub = args.first ?? "list"
+        switch sub {
+        case "list":
+            let all = manager.loadSettings()
+            if all.isEmpty {
+                print("No settings stored.")
+            } else {
+                for entry in all.sorted(by: { $0.key < $1.key }) {
+                    print("\(entry.key) = \(entry.value)")
+                }
+            }
+        case "get":
+            guard args.count >= 2 else { throw CLIError.invalidArgument("usage: settings get <key>") }
+            if let value = manager.getSetting(key: args[1]) {
+                print(value)
+            } else {
+                print("(unset)")
+            }
+        case "set":
+            guard args.count >= 3 else { throw CLIError.invalidArgument("usage: settings set <key> <value...>") }
+            manager.setSetting(key: args[1], value: args.dropFirst(2).joined(separator: " "))
+            print("Set \(args[1])")
+        case "delete":
+            guard args.count >= 2 else { throw CLIError.invalidArgument("usage: settings delete <key>") }
+            manager.deleteSetting(key: args[1])
+            print("Deleted \(args[1])")
+        default:
+            throw CLIError.invalidArgument("usage: settings [list|get <key>|set <key> <value>|delete <key>]")
         }
     }
 
