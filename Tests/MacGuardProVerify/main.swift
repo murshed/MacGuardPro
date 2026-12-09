@@ -208,6 +208,20 @@ check(wpFindings.contains { $0.title.contains("Uploads") },
 check(wpFindings.contains { $0.title.contains("Suspicious PHP in Plugin") },
       "WordPressScanner flags suspicious plugin fixture")
 
+// FileScanner (custom mode): archive fixture, then excluded subtree.
+// The exclusion must suppress the finding at the scanner level (no coordinator).
+let fileFixtureRoot = homeDir + "/macguard-verify-excl"
+let dmgFixturePath = fileFixtureRoot + "/payload.dmg"
+writeFixture(dmgFixturePath, "MZ fake payload")
+let fileScanCtx = ScanContext(mode: .custom, customPath: fileFixtureRoot)
+let fileFindings = try! await FileScanner().scan(context: fileScanCtx)
+check(fileFindings.contains { $0.title == "Archive File" && $0.filePath == dmgFixturePath },
+      "FileScanner flags archive fixture in custom mode")
+let fileExclCtx = ScanContext(mode: .custom, excludedPaths: [fileFixtureRoot], customPath: fileFixtureRoot)
+let fileExclFindings = try! await FileScanner().scan(context: fileExclCtx)
+check(!fileExclFindings.contains { $0.filePath == dmgFixturePath },
+      "FileScanner skips excluded subtree")
+
 // Cleanup: remove only what the fixtures created.
 for file in createdFiles.reversed() {
     try? FileManager.default.removeItem(atPath: file)
