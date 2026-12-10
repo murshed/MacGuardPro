@@ -371,10 +371,11 @@ struct MacGuardRootView: View {
                         overviewTab()
                     }
                 }
+                .padding(20)
             }
             statusBar
         }
-        .padding(12)
+        .padding(16)
         .frame(minWidth: 760, minHeight: 520)
     }
     
@@ -407,6 +408,7 @@ struct MacGuardRootView: View {
                     Text(model.isScanning ? "Scanning…" : "Run Scan")
                 }
                 .disabled(model.isScanning)
+                .buttonStyle(.borderedProminent)
                 Button("Export Reports") { model.exportReports() }
                 Button("Reload") { model.reload() }
             }
@@ -544,58 +546,169 @@ struct MacGuardRootView: View {
     }
     
     private func overviewTab() -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Overview").font(.title2).bold()
-            HStack(spacing: 12) {
-                statCard("Findings", value: "\(model.findings.count)")
-                statCard("Critical + High", value: "\(model.criticalHighCount)")
-                statCard("Allowlisted", value: "\(model.allowlistedCount)")
-                statCard("Quarantined", value: "\(model.quarantineRecords.count)")
-                statCard("Sessions", value: "\(model.sessions.count)")
-                statCard("Sig. matches", value: "\(model.signatureMatches.count)")
-            }
-            HStack(alignment: .top, spacing: 32) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("By severity").bold()
-                    ForEach(ThreatSeverity.allCases, id: \.self) { severity in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(color(for: severity))
-                                .frame(width: 10, height: 10)
-                            Text(severity.rawValue).frame(width: 70, alignment: .leading)
-                            Text("\(model.severityCounts[severity, default: 0])")
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Overview")
+                        .font(.system(size: 26, weight: .semibold))
+                    Spacer()
+                    if let session = model.sessions.first {
+                        Text("Last scan \(dateText(session.startDate))")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("By scanner (top 8)").bold()
-                    ForEach(model.scannerCounts.prefix(8)) { entry in
-                        HStack(spacing: 6) {
-                            Text(entry.name).frame(width: 180, alignment: .leading)
-                            Text("\(entry.count)")
-                        }
-                    }
+                
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 12),
+                    GridItem(.flexible(), spacing: 12),
+                    GridItem(.flexible(), spacing: 12),
+                ], spacing: 12) {
+                    statCard("Findings", value: "\(model.findings.count)", icon: "magnifyingglass", tint: .blue)
+                    statCard("Critical + High", value: "\(model.criticalHighCount)", icon: "exclamationmark.triangle.fill", tint: .red)
+                    statCard("Allowlisted", value: "\(model.allowlistedCount)", icon: "checkmark.shield", tint: .green)
+                    statCard("Quarantined", value: "\(model.quarantineRecords.count)", icon: "lock.shield", tint: .orange)
+                    statCard("Sessions", value: "\(model.sessions.count)", icon: "clock.arrow.circlepath", tint: .purple)
+                    statCard("Signature matches", value: "\(model.signatureMatches.count)", icon: "signature", tint: .teal)
                 }
-                Spacer()
+                
+                HStack(alignment: .top, spacing: 16) {
+                    severityCard()
+                        .frame(maxWidth: .infinity)
+                    scannerCard()
+                        .frame(maxWidth: .infinity)
+                }
+                
+                if let session = model.sessions.first {
+                    latestSessionCard(session)
+                }
+                
+                Spacer(minLength: 4)
             }
-            if let session = model.sessions.first {
-                Text("Latest session: \(session.sessionId.uuidString) · \(dateText(session.startDate)) · \(session.findingsCount) findings · \(session.status.rawValue)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
+            .padding(6)
         }
     }
     
-    private func statCard(_ label: String, value: String) -> some View {
-        VStack(spacing: 4) {
-            Text(value).font(.title2).bold()
-            Text(label).font(.caption).foregroundColor(.secondary)
+    private func statCard(_ label: String, value: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 30, height: 30)
+                .background(tint.opacity(0.14))
+                .cornerRadius(8)
+            Text(value)
+                .font(.system(size: 30, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(label)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
-        .padding(10)
-        .frame(minWidth: 105)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .cornerRadius(8)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground())
+        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+    }
+    
+    private func severityCard() -> some View {
+        let maxCount = max(model.severityCounts.values.max() ?? 0, 1)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Findings by severity").font(.headline)
+            if model.findings.isEmpty {
+                Text("No findings yet. Run a scan to populate this dashboard.")
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(ThreatSeverity.allCases, id: \.self) { severity in
+                    let count = model.severityCounts[severity, default: 0]
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(color(for: severity))
+                            .frame(width: 9, height: 9)
+                        Text(severity.rawValue)
+                            .frame(width: 64, alignment: .leading)
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Color.secondary.opacity(0.15))
+                                .frame(width: 130, height: 7)
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(color(for: severity))
+                                .frame(width: 130 * CGFloat(count) / CGFloat(maxCount), height: 7)
+                        }
+                        Text("\(count)")
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground())
+        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+    }
+    
+    private func scannerCard() -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Top scanners").font(.headline)
+            if model.scannerCounts.isEmpty {
+                Text("No scanner results yet.")
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(model.scannerCounts.prefix(8)) { entry in
+                    HStack(spacing: 10) {
+                        Text(entry.name)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(entry.count)")
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground())
+        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+    }
+    
+    private func latestSessionCard(_ session: ScanSession) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.secondary)
+                .frame(width: 34, height: 34)
+                .background(Color.secondary.opacity(0.12))
+                .cornerRadius(9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Latest session").font(.headline)
+                Text("\(String(session.sessionId.uuidString.prefix(8)).uppercased()) · \(dateText(session.startDate))")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("\(session.findingsCount) findings").font(.subheadline).bold()
+                Text(session.status.rawValue).font(.caption).foregroundColor(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(cardBackground())
+        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+    }
+    
+    private func cardBackground() -> some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
+            )
     }
     
     private func permissionsTab() -> some View {
