@@ -74,7 +74,7 @@ struct MacGuardProCLI {
     /// the given path with FileScanner.
     static func scanners(for mode: ScanMode) -> [SecurityScanner] {
         switch mode {
-        case .quick, .full, .scheduled:
+        case .quick, .full, .scheduled, .deep:
             return defaultScanners()
         case .developer:
             return [ProcessInspector(), FileScanner(), CredentialScanner(), NodeScanner(), PhpScanner(), WordPressScanner(), StartupInspector()]
@@ -89,7 +89,7 @@ struct MacGuardProCLI {
         print("""
         MacGuard Pro CLI
         Usage: MacGuardProCLI [command]
-          scan [mode] [path]        Run a scan (quick|full|developer|wordpress|custom|scheduled), persist, write reports (default: quick)
+          scan [mode] [path]        Run a scan (quick|full|deep|developer|wordpress|custom|scheduled), persist, write reports (default: quick)
           ui                        Launch the SwiftUI interface (Findings/History/Quarantine/Allowlist)
           export [format]           Export persisted findings (json|csv|pdf; default: all three)
           history                   List past scan sessions

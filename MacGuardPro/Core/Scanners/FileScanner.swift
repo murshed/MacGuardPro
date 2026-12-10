@@ -25,7 +25,7 @@ public struct FileScanner: SecurityScanner {
                 findings.append(contentsOf: pathFindings)
             }
             
-        case .full:
+        case .full, .deep:
             let fullPaths = [
                 "/Applications",
                 "/Library/Application Support",

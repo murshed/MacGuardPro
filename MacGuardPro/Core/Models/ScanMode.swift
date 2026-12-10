@@ -2,7 +2,7 @@ import Foundation
 
 /// The modes available for running a scan.
 public enum ScanMode: String, CaseIterable, Codable, Sendable {
-    case quick, full, developer, wordpress, custom, scheduled
+    case quick, full, developer, wordpress, custom, scheduled, deep
     
     public var displayName: String {
         switch self {
@@ -12,6 +12,7 @@ public enum ScanMode: String, CaseIterable, Codable, Sendable {
         case .wordpress: return "WordPress Security"
         case .custom: return "Custom Folder"
         case .scheduled: return "Scheduled Scan"
+        case .deep: return "Deep Scan"
         }
     }
     
@@ -23,6 +24,7 @@ public enum ScanMode: String, CaseIterable, Codable, Sendable {
         case .wordpress: return "WordPress-specific scan"
         case .custom: return "Scan specific folder"
         case .scheduled: return "Automated scheduled scan"
+        case .deep: return "Deep scan — every scanner incl. permissions & credentials"
         }
     }
 }
