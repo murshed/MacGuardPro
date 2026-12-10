@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey.svg)](#requirements)
 [![Swift](https://img.shields.io/badge/Swift-5.9%20%2F%206.x-orange.svg)](https://swift.org)
 [![UI](https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-blue.svg)](#interface)
-[![Version](https://img.shields.io/badge/version-1.0.0-green.svg)](#getting-started)
+[![Version](https://img.shields.io/badge/version-1.0.1-green.svg)](#getting-started)
 
 11 concurrent scanners · Smart Care health score · Cleanup · Protection · Performance · Applications · Space Lens · Cloud Cleanup · live Monitor & menu-bar widget
 
@@ -118,11 +118,21 @@ swift build                                   # library + CLI + verify tool
 ### Build the distributable app bundle
 
 ```bash
-bash scripts/make-app.sh release              # → MacGuardPro.app (ad-hoc signed, hardened runtime, MGP icon)
+bash scripts/make-app.sh release              # → MacGuardPro.app + MacGuardPro.dmg (ad-hoc signed, hardened runtime, MGP icon)
+# (the script also embeds install.sh + README.txt in the DMG — see the Gatekeeper note below)
 ditto -c -k --sequesterRsrc --keepParent MacGuardPro.app MacGuardPro.zip
 ```
 
-> The bundle is ad-hoc signed (no Developer ID yet), so on first launch use **right-click → Open** to pass Gatekeeper.
+> **Gatekeeper note (important):** this build is ad-hoc signed, not Apple-notarized yet, so macOS flags **browser-downloaded** copies with *“Apple could not verify MacGuardPro.app is free of malware”*. That prompt is Apple's quarantine check — it appears for any non-notarized downloaded app. Install **without any prompt** using the included installer (30 seconds, one Terminal line):
+>
+> ```bash
+> # Option A — from the mounted DMG (or unzipped folder containing the app):
+> bash install.sh
+> # Option B — curl never attaches quarantine, so nothing to clear:
+> curl -L https://github.com/murshed/MacGuardPro/releases/latest/download/MacGuardPro.zip -o /tmp/MGP.zip && ditto -x -k /tmp/MGP.zip /tmp/mgp && cp -R /tmp/mgp/MacGuardPro.app /Applications/ && open /Applications/MacGuardPro.app
+> ```
+>
+> `install.sh` copies the app to `/Applications`, removes the quarantine flag (`xattr -dr com.apple.quarantine`), and opens it — afterwards it launches silently, forever. Already downloaded a copy and stuck at the prompt? Run `xattr -dr com.apple.quarantine /Applications/MacGuardPro.app` once in Terminal (or from wherever the app sits) and open it normally. The permanent zero-step fix — Developer ID signing + Apple notarization via `scripts/notarize.sh` — is wired and ready; it activates as soon as a Developer ID certificate is enrolled.
 
 ### First launch — Full Disk Access
 

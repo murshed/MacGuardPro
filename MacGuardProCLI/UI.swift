@@ -525,7 +525,7 @@ final class MacGuardViewModel: ObservableObject {
     func diagnosticsText() -> String {
         var lines = [
             "MacGuard Pro error report — \(ISO8601DateFormatter().string(from: Date()))",
-            "Version: 1.0.0 (dev build)",
+            "Version: 1.0.1",
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Findings: \(findings.count) · Sessions: \(sessions.count) · Quarantined: \(quarantineRecords.count) · Allowlist: \(allowlistEntries.count) · Signatures: \(signatureCount)",
             "",
@@ -1457,7 +1457,7 @@ struct MacGuardRootView: View {
     private func aboutTab() -> some View {
         VStack(alignment: .leading, spacing: 14) {
                 Text("About MacGuard Pro").font(.title2).bold()
-                Text("Version 1.0.0 (dev build)")
+                Text("Version 1.0.1")
                 Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
                     .frame(maxWidth: 640, alignment: .leading)
                 developerCard()

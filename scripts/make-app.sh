@@ -57,7 +57,7 @@ cat > "$APP/Contents/Info.plist" << 'PLIST_EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.0.1</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -71,9 +71,28 @@ cat > "$APP/Contents/Info.plist" << 'PLIST_EOF'
 PLIST_EOF
 
 cp scripts/MacGuardPro.entitlements "$APP/Contents/Resources/MacGuardPro.entitlements"
+# Strip quarantine/extended attributes so the shipped bundle starts clean.
+# (Quarantine is what triggers the Gatekeeper "could not verify" prompt on
+# downloaded copies; the DMG below additionally avoids quarantine propagation.)
+xattr -cr "$APP" 2>/dev/null || true
 codesign --force --deep --sign - --options runtime --timestamp=none \
     --entitlements scripts/MacGuardPro.entitlements "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "Built $APP"
 echo "Launch the UI:  $APP/Contents/MacOS/MacGuardPro"
 echo "CLI directly:   $APP/Contents/MacOS/MacGuardProCLI help"
+
+# DMG is the preferred download: macOS propagates quarantine from a downloaded
+# ZIP to the extracted app (Gatekeeper prompt), but NOT from a mounted DMG to
+# an app dragged out of it — so the DMG copy opens with no prompt at all.
+echo "Creating MacGuardPro.dmg ..."
+STAGE=$(mktemp -d)
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+cp install.sh "$STAGE/" 2>/dev/null || true
+cp DMGREADME.txt "$STAGE/README.txt" 2>/dev/null || true
+rm -f MacGuardPro.dmg
+hdiutil create -volname "MacGuard Pro" -srcfolder "$STAGE" -ov -format UDZO MacGuardPro.dmg >/dev/null
+rm -rf "$STAGE"
+echo "DMG:              MacGuardPro.dmg (preferred download)"
