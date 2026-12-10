@@ -268,6 +268,38 @@ final class MacGuardViewModel: ObservableObject {
         }
     }
 
+    func isCleanable(_ finding: ScanFindingRecord) -> Bool {
+        guard finding.recommendedAction == .quarantine, !finding.isAllowlisted,
+              let path = finding.filePath, !path.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    var cleanableCount: Int {
+        findings.filter { isCleanable($0) }.count
+    }
+
+    func cleanThreats() {
+        var cleaned = 0
+        var gone = 0
+        var seen = Set<String>()
+        for finding in findings where isCleanable(finding) {
+            guard let path = finding.filePath, seen.insert(path).inserted else { continue }
+            if PersistenceManager.shared.quarantineFile(at: path, reason: "bulk clean: \(finding.title) [\(finding.severity.rawValue)]") {
+                cleaned += 1
+            } else {
+                gone += 1
+            }
+        }
+        reload()
+        if cleaned > 0 {
+            statusText = "Cleaned \(cleaned) threat(s) — moved to quarantine (restore from the Quarantine tab)"
+        } else if gone > 0 {
+            statusText = "Nothing left to clean — \(gone) file(s) already gone"
+        } else {
+            statusText = "No findings are marked for quarantine"
+        }
+    }
+
     func restoreQuarantine(_ record: QuarantineRecord) {
         statusText = PersistenceManager.shared.restoreQuarantine(id: record.id)
             ? "Restored \(record.originalPath ?? record.id.uuidString)"
@@ -421,6 +453,13 @@ struct MacGuardRootView: View {
                 Text("Findings (\(model.filteredFindings.count) of \(model.findings.count))")
                     .bold()
                 Spacer()
+                Button { model.cleanThreats() } label: {
+                    Label("Clean Threats (\(model.cleanableCount))", systemImage: "trash")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(model.cleanableCount == 0)
+                    .help("Quarantine every file whose finding recommends quarantine (skips allowlisted and missing files). Reversible from the Quarantine tab.")
                 Picker("Severity", selection: Binding(
                     get: { model.severityFilter?.rawValue ?? "all" },
                     set: { model.severityFilter = ThreatSeverity(rawValue: $0) }
