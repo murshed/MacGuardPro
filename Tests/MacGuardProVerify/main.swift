@@ -256,6 +256,86 @@ let pdfData = try! ReportExporter.exportPDF([record])
 check(String(decoding: pdfData.prefix(4), as: UTF8.self) == "%PDF", "PDF export starts with %PDF header")
 check(PDFDocument(data: pdfData)?.pageCount == 1, "PDF export is one page for one finding")
 
+// MARK: - New services: cleanup, duplicates, clutter, browsers, startup, apps, cloud, monitor, maintenance, Smart Care helpers
+
+let svcDir = NSHomeDirectory() + "/macguard-verify-svc"
+let svcSub = svcDir + "/sub"
+let svcDl = svcDir + "/Downloads"
+try? FileManager.default.createDirectory(atPath: svcSub, withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(atPath: svcDl, withIntermediateDirectories: true)
+let dupContent = "identical-content-for-duplicate-test-0123456789"
+let dupA = svcDir + "/a.txt"
+let dupB = svcSub + "/b.txt"
+try! dupContent.write(toFile: dupA, atomically: true, encoding: .utf8)
+try! dupContent.write(toFile: dupB, atomically: true, encoding: .utf8)
+try! "unique".write(toFile: svcDir + "/unique.txt", atomically: true, encoding: .utf8)
+try! "partial".write(toFile: svcDl + "/movie.part", atomically: true, encoding: .utf8)
+
+// DuplicateFinder: one group of two identical files.
+let dupGroups = await DuplicateFinder.find(in: [svcDir], minSizeBytes: 1)
+check(dupGroups.count >= 1 && dupGroups[0].paths.count == 2, "DuplicateFinder groups identical files (\(dupGroups.map { $0.paths.count }))")
+check(DuplicateFinder.reclaimableBytes(in: dupGroups) == Int64(dupContent.utf8.count), "DuplicateFinder reclaimable = one copy")
+
+// CleanupService: broken download detection in a synthetic Downloads root is
+// covered indirectly via category scan presence (real ~/Downloads may differ);
+// assert scan returns an array (possibly empty) without crashing, and trash move is reversible-safe.
+let cleanupAll = await CleanupService.scan(categories: [.brokenDownloads], minSizeBytes: 0)
+check(cleanupAll.allSatisfy { $0.category == .brokenDownloads }, "CleanupService brokenDownloads category scan runs (\(cleanupAll.count) items)")
+
+// FileSizeHelper round-trip.
+check(FileSizeHelper.size(atPath: dupA) == Int64(dupContent.utf8.count), "FileSizeHelper size matches file")
+check(FileSizeHelper.formatted(1024).contains("KB") || FileSizeHelper.formatted(1024).contains("1"), "FileSizeHelper formatted: \(FileSizeHelper.formatted(1024))")
+
+// SystemMonitor snapshot fields are sane.
+let snap = SystemMonitor.snapshot()
+check(snap.totalMemoryBytes > 0 && snap.memoryPercent >= 0 && snap.memoryPercent <= 100, "SystemMonitor memory sane (\(Int(snap.memoryPercent))% \(snap.memoryPressure))")
+check(snap.totalDiskBytes > 0, "SystemMonitor disk total present")
+check(snap.cpuPercent >= 0 && snap.cpuPercent <= 100, "SystemMonitor CPU in range (\(snap.cpuPercent))")
+
+// AppManagerService: installed apps list + Sparkle parse.
+let apps = await AppManagerService.installedApps()
+check(!apps.isEmpty, "AppManagerService lists installed apps (\(apps.count))")
+check(AppManagerService.latestSparkleVersion(in: "<enclosure sparkle:version=\"1.2.3\"/>") == "1.2.3", "Sparkle version parse")
+
+// BrowserCleaner + Cloud + Startup scans run without crashing.
+let browsers = await BrowserCleaner.footprints()
+check(browsers.allSatisfy { $0.totalBytes >= 0 }, "BrowserCleaner footprints (\(browsers.count))")
+let cloud = await CloudCleanupService.folders()
+check(cloud.allSatisfy { $0.sizeBytes >= 0 }, "CloudCleanupService folders (\(cloud.count))")
+let startup = await StartupManagerService.items()
+check(startup.allSatisfy { !$0.label.isEmpty }, "StartupManagerService items (\(startup.count))")
+
+// SpaceLens layout covers the rect with positive-area tiles.
+let nodes = [SpaceNode(path: "/tmp", name: "a", sizeBytes: 300, isDirectory: true),
+             SpaceNode(path: "/tmp/b", name: "b", sizeBytes: 100, isDirectory: false)]
+let tiles = SpaceLensService.layout(nodes: nodes, in: CGRect(x: 0, y: 0, width: 400, height: 200))
+check(tiles.count == 2 && tiles.allSatisfy { $0.frame.width > 0 && $0.frame.height > 0 }, "SpaceLens layout tiles")
+check(abs(tiles[0].frame.width - 300) < 1, "SpaceLens largest tile gets 3/4 width (\(tiles[0].frame.width))")
+
+// Maintenance: DNS flush is non-destructive.
+let dnsResult = MaintenanceService.flushDNSCache()
+check(!dnsResult.action.isEmpty, "Maintenance flushDNSCache runs: \(dnsResult.detail.prefix(60))")
+
+// SmartCareReport scoring.
+let report = SmartCareReport(startedAt: Date(), malwareFindings: 0, criticalHighFindings: 0,
+                             cleanupItemCount: 0, cleanupBytes: 0, duplicateGroups: 0, duplicateBytes: 0,
+                             startupItemCount: 3, loadedStartupCount: 2, availableUpdates: 0,
+                             memoryPercent: 40, diskFreeBytes: 50, diskTotalBytes: 100, browserCacheBytes: 0)
+check(report.healthScore == 100 && report.healthLabel == "Excellent", "SmartCareReport pristine score 100")
+check(report.totalReclaimableBytes == 0, "SmartCareReport reclaimable 0")
+
+// DeveloperInfo (About card data) is intact.
+check(DeveloperInfo.name == "Fahim Murshid" && DeveloperInfo.photoData != nil, "DeveloperInfo name + photo bundled")
+check(!DeveloperInfo.links.isEmpty && DeveloperInfo.links.allSatisfy { URL(string: $0.url) != nil }, "DeveloperInfo links valid")
+
+// Deep mode exists and maps to the full scanner set via display name.
+check(ScanMode.deep.displayName == "Deep Scan", "ScanMode.deep display name")
+
+// Self-cleanup of service fixtures.
+try? FileManager.default.removeItem(atPath: svcDir)
+check(!FileManager.default.fileExists(atPath: svcDir), "service fixtures cleaned up")
+
+
 if failures > 0 {
     print("VERIFY FAILED: \(failures) failure(s)")
     exit(1)

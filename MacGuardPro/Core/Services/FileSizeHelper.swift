@@ -1,8 +1,8 @@
 import Foundation
 
 /// Shared file-size helpers used by the cleanup / clutter / cloud services.
-enum FileSizeHelper {
-    static func size(atPath path: String) -> Int64 {
+public enum FileSizeHelper {
+    public static func size(atPath path: String) -> Int64 {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: path, isDirectory: &isDir) else { return 0 }
@@ -23,13 +23,13 @@ enum FileSizeHelper {
         return total
     }
 
-    static func formatted(_ bytes: Int64) -> String {
+    public static func formatted(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     /// Moves an item to the Trash (reversible) instead of deleting it outright.
     @discardableResult
-    static func moveToTrash(path: String) -> Bool {
+    public static func moveToTrash(path: String) -> Bool {
         let url = URL(filePath: path)
         guard FileManager.default.fileExists(atPath: path) else { return false }
         var trashed: NSURL?
@@ -41,7 +41,7 @@ enum FileSizeHelper {
         }
     }
 
-    static func modifiedDate(atPath path: String) -> Date? {
+    public static func modifiedDate(atPath path: String) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 }

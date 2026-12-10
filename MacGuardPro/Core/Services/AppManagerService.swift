@@ -141,7 +141,7 @@ public enum AppManagerService {
     }
 
     /// Extracts the newest enclosure sparkle:version from an appcast.
-    static func latestSparkleVersion(in appcast: String) -> String? {
+    public static func latestSparkleVersion(in appcast: String) -> String? {
         // Simple, robust-enough parse: first sparkle:version="..." wins
         // (appcasts list newest first); fall back to <sparkle:shortVersionString>.
         if let range = appcast.range(of: "sparkle:version=\""),
