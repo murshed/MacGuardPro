@@ -24,12 +24,16 @@ enum MacGuardUI {
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
 
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let winW = min(max(visible.width * 0.84, 1000), 1400)
+        let winH = min(max(visible.height * 0.88, 680), 880)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 940, height: 660),
+            contentRect: NSRect(x: 0, y: 0, width: winW, height: winH),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
+        window.minSize = NSSize(width: 1000, height: 680)
         window.title = "MacGuard Pro"
         window.contentView = hostingView
         if let contentView = window.contentView {
@@ -408,7 +412,7 @@ struct MacGuardRootView: View {
             statusBar
         }
         .padding(16)
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(minWidth: 1000, minHeight: 680)
     }
     
     private var header: some View {
@@ -585,8 +589,7 @@ struct MacGuardRootView: View {
     }
     
     private func overviewTab() -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Overview")
                         .font(.system(size: 26, weight: .semibold))
@@ -623,9 +626,8 @@ struct MacGuardRootView: View {
                 }
                 
                 Spacer(minLength: 4)
-            }
-            .padding(6)
         }
+        .padding(6)
     }
     
     private func statCard(_ label: String, value: String, icon: String, tint: Color) -> some View {
@@ -886,31 +888,129 @@ struct MacGuardRootView: View {
     }
     
     private func aboutTab() -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("About MacGuard Pro").font(.title2).bold()
-            Text("Version 1.0.0 (dev build)")
-            Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
-                .frame(maxWidth: 640, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Data: \\(model.findings.count) findings · \\(model.sessions.count) sessions · \\(model.quarantineRecords.count) quarantined · \\(model.allowlistEntries.count) allowlist entries · \\(model.signatureCount) signatures")
-                Text("Storage: ~/Library/Application Support/MacGuardPro/")
-                Text("Full Disk Access is required for complete scans — see the Permissions tab.")
+        VStack(alignment: .leading, spacing: 14) {
+                Text("About MacGuard Pro").font(.title2).bold()
+                Text("Version 1.0.0 (dev build)")
+                Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
+                    .frame(maxWidth: 640, alignment: .leading)
+                developerCard()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Data: \(model.findings.count) findings · \(model.sessions.count) sessions · \(model.quarantineRecords.count) quarantined · \(model.allowlistEntries.count) allowlist entries · \(model.signatureCount) signatures")
+                    Text("Storage: ~/Library/Application Support/MacGuardPro/")
+                    Text("Full Disk Access is required for complete scans — see the Permissions tab.")
+                }
+                .foregroundColor(.secondary)
+                Spacer(minLength: 8)
+        }
+        .padding(6)
+    }
+    
+    private var developerAvatar: some View {
+        Group {
+            if let data = DeveloperInfo.photoData, let image = NSImage(data: data) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundColor(.secondary)
+                    .padding(18)
+                    .background(Color.secondary.opacity(0.12))
             }
-            .foregroundColor(.secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Developer").font(.headline)
-                HStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 30))
-                        .foregroundColor(.blue)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Fahim Murshed").bold()
-                        Text("murshided@gmail.com").font(.caption).foregroundColor(.secondary)
+        }
+        .frame(width: 108, height: 108)
+        .clipShape(Circle())
+        .overlay(Circle().stroke(Color.primary.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 3)
+    }
+    
+    private func developerCard() -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 16) {
+                developerAvatar
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(DeveloperInfo.name)
+                        .font(.system(size: 24, weight: .semibold))
+                    Text(DeveloperInfo.tagline)
+                        .foregroundColor(.secondary)
+                    Text(DeveloperInfo.focus)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        Text("🏆 " + DeveloperInfo.experience)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.orange.opacity(0.15)))
+                        HStack(spacing: 5) {
+                            Circle().fill(Color.green).frame(width: 7, height: 7)
+                            Text(DeveloperInfo.availability)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.green)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.green.opacity(0.14)))
                     }
+                    .padding(.top, 4)
                 }
             }
-            Spacer()
+            Text(DeveloperInfo.bio)
+                .frame(maxWidth: 600, alignment: .leading)
+            HStack(spacing: 10) {
+                ForEach(Array(DeveloperInfo.stats.enumerated()), id: \.offset) { entry in
+                    VStack(spacing: 2) {
+                        Text(entry.element.value).font(.system(size: 20, weight: .bold))
+                        Text(entry.element.label).font(.caption).foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.09)))
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(DeveloperInfo.skills.prefix(4), id: \.self) { skillChip($0) }
+                }
+                HStack(spacing: 8) {
+                    ForEach(DeveloperInfo.skills.dropFirst(4), id: \.self) { skillChip($0) }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(DeveloperInfo.links.prefix(3), id: \.url) { developerLinkButton($0) }
+                }
+                HStack(spacing: 8) {
+                    ForEach(DeveloperInfo.links.dropFirst(3), id: \.url) { developerLinkButton($0) }
+                }
+            }
         }
+        .padding(20)
+        .frame(maxWidth: 640, alignment: .leading)
+        .background(cardBackground())
+        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+    }
+    
+    private func skillChip(_ skill: String) -> some View {
+        Text(skill)
+            .font(.caption.weight(.medium))
+            .foregroundColor(.blue)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.blue.opacity(0.12)))
+    }
+    
+    private func developerLinkButton(_ link: DeveloperInfo.Link) -> some View {
+        Button(link.title) {
+            if let url = URL(string: link.url) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
     
     private var statusBar: some View {
