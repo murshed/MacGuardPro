@@ -91,7 +91,7 @@ public struct NodeScanner: SecurityScanner {
     private func scanNodeModules(_ path: String, isGlobal: Bool) -> [ScanFinding] {
         var findings: [ScanFinding] = []
         
-        // Check for known malicious packages (placeholder)
+        // Check for known malicious packages (curated denylist: compromised/typosquat names)
         let knownMalicious = [
             "event-stream",  // Known compromised
             "flatmap-stream", // Malicious dependency
