@@ -1,129 +1,246 @@
+<div align="center">
+
+<img src="docs/screenshots/app-icon.png" width="120" alt="MacGuard Pro app icon">
+
 # MacGuard Pro
 
-**macOS malware scanner, security auditor, and system protection app**
-Built with **Swift/SwiftUI/SwiftData-inspired design**, delivered as a Swift Package Manager (`Package.swift`) project.
+**The all-in-one macOS security auditor, malware scanner & system care suite**
 
-## Overview
+[![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey.svg)](#requirements)
+[![Swift](https://img.shields.io/badge/Swift-5.9%20%2F%206.x-orange.svg)](https://swift.org)
+[![UI](https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-blue.svg)](#interface)
+[![Version](https://img.shields.io/badge/version-1.0.0-green.svg)](#getting-started)
 
-- **Protocol-driven**: `SecurityScanner` protocol with `id`, `displayName`, `func scan(context: ScanContext) async throws -> [ScanFinding]`.
-- **Concurrency**: async/await, `TaskGroup`, cancellable scans.
-- **Data model**:
-  - `ScanFinding` struct (id/UUID, scannerID, severity, category, title, detail, filePath, sha256, processID, evidence, recommendedAction, timestamp, isAllowlisted).
-  - Enums: `ThreatSeverity`, `ThreatCategory`, `RecommendedAction`.
-- **Persistence**: JSON-based persistence via `PersistenceManager` (plain `Codable` classes `ScanFindingRecord`, `QuarantineRecord`, `ScanSession`, `AllowlistEntry`, `AppSettings`).
-- **Entitlements**: non-sandboxed hardened runtime; Full Disk Access via TCC (user grant); Endpoint Security stretch goal (FSEvents fallback).
+11 concurrent scanners · Smart Care health score · Cleanup · Protection · Performance · Applications · Space Lens · Cloud Cleanup · live Monitor & menu-bar widget
 
-## Project Structure
+[Features](#features) · [Interface](#interface) · [Getting Started](#getting-started) · [CLI](#cli-commands) · [Architecture](#architecture) · [Testing](#testing)
+
+</div>
+
+---
+
+<img src="docs/screenshots/dashboard.png" width="880" alt="MacGuard Pro dashboard — Overview with findings statistics, severity breakdown and top scanners">
+
+## ✨ Features
+
+### 🛡️ Protection — 11 security scanners
+
+Every scan runs the `SecurityScanner` implementations **concurrently** (actor + `TaskGroup`, fully cancellable) and produces rich findings with severity, category, evidence, SHA-256 and a recommended action.
+
+| Scanner | What it catches |
+|---|---|
+| **FileScanner** | Suspicious executables, archives & droppers on disk |
+| **ProcessInspector** | Unknown / unsigned background processes |
+| **NetworkMonitor** | Unexpected listeners & exfiltration-style connections |
+| **StartupInspector** | Malicious or unwanted LaunchAgents / login items |
+| **CodeSigningVerifier** | Unsigned, broken or quarantined app signatures (`codesign` + `spctl`) |
+| **CredentialScanner** | Leaked API keys & secrets (AWS keys, tokens…) |
+| **NodeScanner** | Malicious `postinstall` scripts & dodgy npm packages |
+| **PhpScanner** | Webshells & obfuscated PHP |
+| **WordPressScanner** | Weak salts, PHP in uploads, suspicious plugins |
+| **DockerScanner** | Docker environment risks |
+| **SecurityAuditor** | System configuration weaknesses |
+
+Scan modes: **Quick**, **Full**, **Deep** (all 11 scanners, deepest file coverage), **Developer** (7 focused scanners), **WordPress** (4 scanners) and **Custom folder** — in both the app and the CLI (`scan quick|full|deep|developer|wordpress|custom|scheduled`).
+
+Plus a bundled **threat-signature database** (8 patterns, extendable via `signatures update <url>`) matched against every finding.
+
+### ✨ Smart Care
+
+One button runs the combined flow — malware scan, cleanup measurement, duplicate scan, browser caches, startup inventory and a live system snapshot — and produces a **0–100 health score** with an actionable breakdown and quick-jump buttons to each area.
+
+### 🧹 Cleanup
+
+- **System & app caches, logs, developer caches** (Xcode DerivedData, pip/Yarn…)
+- **Broken downloads** (`.part`, `.crdownload`, `.partial`…)
+- **Unused language files** (non-preferred `.lproj` localizations inside apps)
+- **Leftover app data** — Application Support folders whose app no longer exists
+- **Duplicate finder** — exact SHA-256 duplicates, keep one copy, trash the rest
+- **My Clutter** — large (200 MB+) and long-untouched files, forgotten downloads
+- **Similar images** — visually similar photos grouped by dimensions & colour
+- **Browser cleanup** — Chrome, Chromium, Brave, Edge, Firefox, Safari, Arc (caches and optional history; **passwords, bookmarks and cookies are never touched**)
+
+> _Every cleanup action first lets you **reveal the item in Finder**, and removal always moves files to the **Trash** — never a hard delete — so everything stays recoverable._
+
+### 🚀 Performance
+
+- **Startup / login item manager** — see every LaunchAgent/Daemon, disable user items instantly (plist moved aside; re-enable any time), review system items
+- **Maintenance** — Empty Trash, Flush DNS Cache, Verify Disk (`diskutil verifyVolume`), Free Memory (`sync` + `purge` inactive RAM)
+- Browser cache sizes included in system measurements
+
+### 📦 Applications
+
+- Full installed-app inventory (version, bundle ID, size) with live search
+- **Uninstall** an app **with its leftover support files** (caches, preferences, containers → Trash)
+- **Reset** a misbehaving app (caches/prefs/saved state → Trash, user content untouched)
+- **Update checks** via each app's Sparkle feed (`SUFeedURL`)
+
+### 💾 Space Lens & Cloud Cleanup
+
+- **Space Lens** — a visual slice-and-dice map of any folder's heaviest contents; click to drill down, `Up` to climb back
+- **Cloud Cleanup** — one place to inventory your **iCloud Drive, Google Drive, OneDrive & Dropbox** local folders and clear the largest synced files (to Trash)
+
+### 📊 Monitor & menu-bar widget
+
+Live **CPU load, memory pressure, battery, disk storage** and the **top-CPU ("troublesome") apps** — in the Monitor tab and in a **menu-bar popover** (shield icon, top-right of your screen) that refreshes every 5 seconds with Open / Quit actions.
+
+## 🖥️ Interface
+
+A 19-section SwiftUI sidebar app (window auto-fits ~84%×88% of your display; no scrolling on the dashboard or About):
+
+**Overview · Smart Care · Cleanup · Protection · Performance · Applications · Space Lens · Cloud Cleanup · Monitor · Findings · History · Quarantine · Allowlist · Permissions · Signatures · Reports · Schedule · Settings · About**
+
+Highlights:
+
+- **Findings** — severity filtering, per-finding quarantine/allowlist, and a one-click **Clean Threats** button (quarantine-based, reversible)
+- **Quarantine** — restore or permanently delete quarantined files
+- **Native menus & shortcuts** — *About ⌘,*, *Hide ⌘H*, *Quit ⌘Q*, *Minimize ⌘M*, *Close ⌘W*; **⌘⇧↩** Run Scan · **⌘E** Export · **⌘R** Reload
+- **About** — version info, app statistics, an **Errors & Diagnostics** log you can copy/save and share, and a rich developer profile card
+
+<sub>Post-scan cleaning is quarantine-based (reversible), never permanent deletion from Findings.</sub>
+
+## 🚀 Getting Started
+
+### Requirements
+
+- macOS 14 or later
+- [Swift](https://swift.org) 5.9+ toolchain (Xcode or Command Line Tools) — the package is Swift Package Manager based, no Xcode project needed
+
+### Build & run from source
+
+```bash
+git clone https://github.com/murshed/MacGuardPro.git
+cd MacGuardPro
+swift build                                   # library + CLI + verify tool
+./.build/out/Products/Debug/MacGuardProCLI ui # launch the app
+```
+
+### Build the distributable app bundle
+
+```bash
+bash scripts/make-app.sh release              # → MacGuardPro.app (ad-hoc signed, hardened runtime, MGP icon)
+ditto -c -k --sequesterRsrc --keepParent MacGuardPro.app MacGuardPro.zip
+```
+
+> The bundle is ad-hoc signed (no Developer ID yet), so on first launch use **right-click → Open** to pass Gatekeeper.
+
+### First launch — Full Disk Access
+
+For complete scans, grant Full Disk Access: **System Settings → Privacy & Security → Full Disk Access** → enable the MacGuardPro binary/app, then relaunch. The in-app **Permissions** tab shows the current status and what each scan path can read. See [PERMISSIONS.md](PERMISSIONS.md).
+
+## 🔧 CLI Commands
+
+| Command | Description |
+|---|---|
+| `scan [mode] [path]` | Run a scan (`quick\|full\|deep\|developer\|wordpress\|custom\|scheduled`), persist findings, write JSON/CSV/PDF reports |
+| `ui` | Launch the SwiftUI interface |
+| `export [json\|csv\|pdf]` | Export persisted findings (default: all three) |
+| `history` | List past scan sessions |
+| `permissions` | Full Disk Access heuristic + per-path readability |
+| `allowlist add\|remove\|check\|add-hash\|check-hash` | Manage path / SHA-256 allowlist |
+| `quarantine [add\|restore\|delete\|findings]` | Manage quarantined files; `quarantine findings [severity] [apply]` bulk-quarantines recommended findings (dry-run unless `apply`) |
+| `signatures [update <url>]` | Match bundled/downloaded threat signatures against findings |
+| `watch [seconds]` | Live FSEvents watcher (`/tmp`, `~/Library/LaunchAgents`) |
+| `schedule <seconds> [mode]` / `install-schedule` | In-process timed scans / write a daily 02:00 LaunchAgent |
+| `settings list\|get\|set\|delete` | Key-value settings (incl. `scan.excludePaths` — honored by every scan) |
+| `help` | Show usage |
+
+```bash
+MacGuardProCLI scan deep                     # deep scan + reports in the current folder
+MacGuardProCLI scan custom ~/Downloads       # FileScanner on one folder
+MacGuardProCLI export pdf                    # graphical PDF report only
+MacGuardProCLI settings set scan.excludePaths "~/node_modules,~/Library/Caches"
+```
+
+Reports land in the current directory (`macguard-report.json/.csv/.pdf`); the UI exports to `~/Downloads/MacGuardProReports/`.
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    UI["SwiftUI App<br/>(19 tabs + menu bar)"] --> VM["MacGuardViewModel<br/>@MainActor ObservableObject"]
+    CLI["MacGuardProCLI<br/>Commands"] --> COORD
+    VM --> COORD["ScanCoordinator (actor)<br/>TaskGroup · allowlist · exclusions"]
+    COORD --> SCANNERS["11 × SecurityScanner"]
+    SCANNERS --> FINDINGS["ScanFinding"]
+    FINDINGS --> STORE["PersistenceManager<br/>JSON store (Codable)"]
+    STORE --> REPORTS["ReportExporter<br/>JSON · CSV · PDFKit"]
+    STORE -.-> QUAR["Quarantine<br/>(reversible)"]
+    VM --> SERVICES["Services: Cleanup · Duplicates ·<br/>Apps · Space · Cloud · Monitor · Smart Care"]
+```
+
+- **Protocol-driven** — `SecurityScanner`: `id`, `displayName`, `scan(context:) async throws -> [ScanFinding]`; `ScanCoordinator` actor runs them concurrently with allowlist marking (path prefix / SHA-256) and exclusion filtering
+- **Data model** — `ThreatSeverity` (Comparable, semantic ordering), `ThreatCategory`, `RecommendedAction`, `ScanMode`, `ScanContext`
+- **Persistence** — plain `Codable` records in `~/Library/Application Support/MacGuardPro/` (`findings.json`, sessions, quarantine, allowlist, settings, signatures) — synchronous atomic saves so short-lived CLI runs never lose data
+- **Safety first** — cleanup/uninstall/duplicate removal moves items to Trash; quarantine is a reversible move with restore; system startup items are review-only
+
+## 🗂️ Project Structure
 
 ```
 MacGuardPro/
-├── Package.swift          # SPM manifest (library + CLI executable)
-├── MacGuardProCLI/main.swift   # CLI entry point
-├── Core/
-│   ├── Models/
-│   │   ├── ScanFinding.swift
-│   │   ├── ThreatSeverity.swift
-│   │   ├── ThreatCategory.swift
-│   │   ├── RecommendedAction.swift
-│   │   ├── ScanMode.swift
-│   │   └── HashHelper.swift
-│   ├── Protocol/
-│   │   └── SecurityScanner.swift
-│   ├── Coordinator/
-│   │   └── ScanCoordinator.swift
-│   ├── Persistence/
-│   │   ├── PersistenceManager.swift
-│   │   └── SwiftDataModels.swift
-│   ├── Scanners/
-│   │   ├── FileScanner.swift
-│   │   ├── StartupInspector.swift
-│   │   ├── ProcessInspector.swift
-│   │   ├── CodeSigningVerifier.swift
-│   │   ├── CredentialScanner.swift
-│   │   ├── NodeScanner.swift
-│   │   ├── PhpScanner.swift
-│   │   ├── WordPressScanner.swift
-│   │   ├── DockerScanner.swift
-│   │   ├── NetworkMonitor.swift
-│   │   └── SecurityAuditor.swift
-│   ├── Permissions/
-│   │   └── PermissionManager.swift
-│   ├── ReportExporter.swift       # JSON / CSV export of findings
-│   ├── SignatureDatabase.swift    # Threat-intel signatures (JSON files)
-│   ├── ScanScheduler.swift        # Scheduled scans via LaunchAgent
-│   ├── FSEventsMonitor.swift      # Real-time file system monitoring
-│   └── Resources/
-│       └── Signatures/            # threat-intel signature JSON files
+├── Package.swift                  # SPM: library + CLI + verify tool (macOS 14+)
+├── MacGuardProCLI/
+│   ├── main.swift                 # CLI commands (scan, export, quarantine, …)
+│   └── UI.swift                   # SwiftUI app — 19 tabs, menus, shortcuts, menu-bar monitor
+├── MacGuardPro/                   # library target
+│   ├── Core/
+│   │   ├── Models/                # ScanFinding, enums, ScanMode, HashHelper
+│   │   ├── Protocol/              # SecurityScanner
+│   │   ├── Coordinator/           # ScanCoordinator actor
+│   │   ├── Scanners/              # the 11 scanners
+│   │   ├── Services/              # Cleanup, Duplicates, Clutter, Browsers,
+│   │   │                          # Startup, Apps, Maintenance, Cloud,
+│   │   │                          # Space Lens, System Monitor, Smart Care
+│   │   ├── Persistence/           # PersistenceManager + records
+│   │   ├── Permissions/           # PermissionManager (TCC / FDA)
+│   │   ├── ReportExporter.swift   # JSON / CSV / PDF reports
+│   │   ├── SignatureDatabase.swift
+│   │   ├── ScanScheduler.swift    # LaunchAgent scheduling
+│   │   ├── FSEventsMonitor.swift  # live file watching
+│   │   └── DeveloperInfo.swift    # About-tab developer profile data
+│   └── Resources/                 # bundled signatures, developer photo
+├── Tests/
+│   ├── MacGuardProVerify/         # 50 behavioral checks (executable)
+│   └── MacGuardProTests/          # SimpleTests.swift source checks
+└── scripts/                       # make-app.sh, icon generator, entitlements
 ```
 
-## Build & Run
+## ✅ Testing
 
 ```bash
-cd /Users/fahim/Downloads/macGuardPro
-swift build   # produces the MacGuardPro library and the MacGuardProCLI executable
-./.build/out/Products/Debug/MacGuardProCLI   # runs a quick scan, persists findings, writes macguard-report.json/.csv in the current directory
+swift build
+./.build/out/Products/Debug/MacGuardProVerify        # 50 checks: signatures, CSV/PDF, coordinator
+                                                   # allowlist/exclusions, scanner fixtures (self-cleaning),
+                                                   # cleanup/duplicates/space/apps/monitor/Smart Care…
+swift Tests/MacGuardProTests/SimpleTests.swift       # API/source checks
 ```
 
-The CLI runs a scan using all 11 built-in scanners concurrently (mode selectable: `scan quick|full|deep|developer|wordpress|custom <path>|scheduled`; default `quick`. `quick`/`full`/`scheduled` run all 11 scanners; `developer` and `wordpress` run focused subsets; `custom` runs only `FileScanner` on the given path), marks findings covered by the allowlist (exact path, directory prefix, or SHA-256 via `allowlist add-hash <sha256>`) as allowlisted, persists findings + session to `~/Library/Application Support/MacGuardPro/`, and writes `macguard-report.json`, `.csv`, and `.pdf` to the current directory. `MacGuardProCLI signatures` loads the bundled threat-intel signatures (8 patterns in `MacGuardPro/Resources/Signatures/`) and matches them against persisted findings. A full quick scan takes a few minutes on a typical machine (`FileScanner` SHA-256-hashes `/Applications`; `CodeSigningVerifier` runs `codesign` + `spctl --assess` per app).
+_(XCTest can't resolve in a CommandLineTools-only toolchain, hence the plain-executable behavioral suite — every scanner fixture cleans up after itself.)_
 
-## Features
+## 📄 Documentation & Data
 
-- **Scanning**: `ScanCoordinator` actor uses `withTaskGroup` to run multiple `SecurityScanner` implementations concurrently; each scan is cancellable.
-- **Findings**: `ScanFinding` records UUID id, scannerID, severity, category, title, detail, file path, SHA‑256 hash, process ID, evidence, recommended action, timestamp, and allowlist status.
-- **Persistence**: Findings written to JSON files under `Application Support/MacGuardPro/` via `PersistenceManager`.
-- **Quarantine engine**: Files moved to `quarantined/` directory, recorded in `quarantine.json`.
-- **Allowlist management**: Users can add paths/hashes to prevent scanning/flagging via `AllowlistEntry`.
-- **Report export**: `ReportExporter.export(_:format:)` → JSON, CSV, or PDF. CLI: `MacGuardProCLI scan` writes all three; `export [json|csv|pdf]` writes only the requested format; plus `history`, `allowlist`, `quarantine`, `watch`, `install-schedule`, `schedule`, `quarantine findings`, `signatures` (+ `update <url>`), `permissions`, `ui` subcommands (`MacGuardProCLI help`). Key-value settings are managed with `settings list|get|set|delete`; the `scan.excludePaths` key (comma-separated paths) is honored by all scans (FileScanner skips excluded subtrees; the coordinator drops findings under excluded paths).
-- **Threat intelligence**: `SignatureDatabase` loads `Signature` objects from JSON (8 bundled patterns); `matches(_:)` returns signatures whose pattern appears in a finding's title, file path, or evidence (category/severity are descriptive metadata, not match triggers).
-- **Scheduled scans**: `ScanScheduler` runs periodic scans via `DispatchSourceTimer`; `writeLaunchAgent(plistPath:)` writes a LaunchAgent plist.
-- **Endpoint security**: `FSEventsMonitor` watches real-time file system changes (stretch goal).
-- **Permissions**: Full Disk Access via TCC (user grant), endpoint security via FSEvents (stretch goal).
-- **Smart Care**: one-flow health run — malware scan + cleanup measurement + duplicate scan + browser caches + startup + system snapshot, producing a 0-100 health score.
-- **Cleanup**: system/app/developer caches, logs, broken (.part/.crdownload) downloads, unused language (.lproj) folders and leftover Application Support data; items are revealed in Finder or moved reversibly to Trash. Includes exact-duplicate finder (SHA-256), similar-image grouping, large/old "My Clutter" files and browser cache/history cleaning (Chrome/Chromium/Brave/Edge/Firefox/Safari/Arc; passwords/bookmarks/cookies untouched).
-- **Protection (Moonlock-style)**: Quick / Normal / Deep scan modes (Deep = all 11 scanners incl. credential/process/network), privacy shortcuts to browser-trace clearing and permissions.
-- **Performance**: startup/login item manager (disable user items reversibly, re-enable any time), maintenance actions — empty Trash, flush DNS cache, verify disk, purge inactive memory.
-- **Applications**: installed-app inventory, uninstall with leftover support files (to Trash), app reset (caches/prefs to Trash), Sparkle-feed update checks.
-- **Space Lens**: slice-and-dice visual size map of any folder with click-to-drill-down.
-- **Cloud Cleanup**: iCloud Drive / Google Drive / OneDrive / Dropbox local folders inventory and largest-file clearing (to Trash).
-- **Monitor + menu bar**: live CPU load, memory pressure, battery and storage, top-CPU apps; a menu-bar status item (shield icon) shows the same stats in a popover with Open/Quit. Native app menu (About ⌘,, Hide ⌘H, Quit ⌘Q) plus shortcuts ⌘⇧↩ Run Scan, ⌘E Export, ⌘R Reload; the About tab has an error log with copy/save diagnostics sharing.
+| Doc | Contents |
+|---|---|
+| [PERMISSIONS.md](PERMISSIONS.md) | Full Disk Access & TCC grants |
+| [PRIVACY.md](PRIVACY.md) | What data is collected and where it stays |
+| [LIMITATIONS.md](LIMITATIONS.md) | Known limitations (non-sandboxed design, FSEvents vs Endpoint Security…) |
+| [ROADMAP.md](ROADMAP.md) | Development roadmap & phase history |
 
-## Documentation
+**Your data lives at** `~/Library/Application Support/MacGuardPro/` — findings, sessions, quarantine records, allowlist, settings and downloaded signature feeds. Nothing is uploaded anywhere; the only network calls are the ones you trigger (signature feed updates, Sparkle update checks).
 
-- [PERMISSIONS.md](PERMISSIONS.md) – full permission grants (Full Disk Access via TCC, Endpoint Security).
-- [PRIVACY.md](PRIVACY.md) – data handling and user privacy.
-- [LIMITATIONS.md](LIMITATIONS.md) – known limitations (no native SwiftData, FSEvents fallback, sandbox restrictions).
-- [ROADMAP.md](ROADMAP.md) – phased roadmap (quarantine engine, allowlist, report export, scheduled scans, FSEvents monitoring).
+---
 
-## Phase Status
+<div align="center">
 
-| Phase | Status |
-|------|--------|
-| Data model, persistence, protocol, coordinator | ✅ Compiled |
-| Scanner modules (File, Startup, Process, CodeSign, Credential, Node, PHP, WordPress, Docker, Network, SecurityAuditor) | ✅ Compiled |
-| Report exporter (JSON/CSV), signature database | ✅ Compiled |
-| FSEvents monitoring, scheduled scans | ✅ Compiled |
-| CLI entry point | ✅ Working |
-| Plain-assert test scripts | ✅ Written under `Tests/MacGuardProTests/` |
+<img src="MacGuardPro/Resources/Developer/fahim-murshed.jpg" width="120" alt="Fahim Murshid">
 
-## Known Blockers (resolved)
+### Fahim Murshid
+*Turning Ideas into Intelligent Web Experiences* — WordPress · AI · Full-Stack Development
 
-- Duplicate `init()` in `PersistenceManager` → replaced with JSON-file based manager.
-- Tuple return syntax errors → removed where possible.
-- `URL(fileURLPath:)` → `URL(filePath:)`.
-- Missing `import CryptoKit` in scanners → added.
-- `match` keyword → replaced with `if let patternRange = content.range(...)`.
-- `max` over enum requiring `Comparable` → made `ThreatSeverity` conform to `Comparable`.
-- Internal enums used as public API parameters → promoted to `public`.
-- Public-private(type) mismatches across model/public boundary → resolved.
-- XCTest dependency cannot be resolved → tests use plain `assert`-based Swift scripts.
+🏆 10+ Years Experience (since 2014) · 100+ Projects · 5.0 Client Rating
 
-## Future Work
+[Website](https://fahimm.com/) · [Contact](https://fahimm.com/contact) · [LinkedIn](https://www.linkedin.com/in/fahimmurshid/) · [GitHub](https://github.com/murshed) · [WordPress.org](https://profiles.wordpress.org/fahimmurshed/) · [X](https://x.com/wpfahim)
 
-1. Implement real `NavigationSplitView` sidebar (13 items) — a working sidebar UI (`MacGuardProCLI ui`) now exists as the base.
-2. ✅ Findings are wired from `ScanCoordinator` through persistence into the sidebar UI (Overview stats, Findings list with actions, History).
-3. ✅ Graphical PDF layouts via PDFKit (title band, severity chips, paginated finding blocks) in `export pdf`; `scripts/make-app.sh` builds a dev `MacGuardPro.app`. (Quarantine/allowlist management is wired into both the CLI and the SwiftUI `ui`.)
-4. ✅ FSEvents file monitoring ships (library + CLI `watch`); full Endpoint Security framework authorization policies remain future work.
-5. ✅ Behavioral checks via `MacGuardProVerify` (`.build/out/Products/Debug/MacGuardProVerify`: signature merge/dedupe, CSV escaping, coordinator allowlist marking) plus the `SimpleTests.swift` source checks. Remaining: per-scanner fixture tests.
-6. Deepen scanner coverage as stretch work (Docker image/vulnerability checks, network port baselining); the core Node/PHP/Credential/WordPress scanners are implemented and fixture-tested in `MacGuardProVerify`.
+© 2026 Fahim Murshid · Built with Swift & SwiftUI on macOS
 
--- Last updated: 2026-12-10
+</div>
