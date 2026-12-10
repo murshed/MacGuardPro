@@ -27,6 +27,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$PRODUCTS/MacGuardProCLI" "$APP/Contents/MacOS/MacGuardProCLI"
 cp -R "$PRODUCTS/MacGuardPro_MacGuardPro.bundle" "$APP/Contents/Resources/MacGuardPro_MacGuardPro.bundle"
 
+# App icon (generate with: swift scripts/make-icon.swift <dir> && iconutil -c icns <dir> -o scripts/MacGuardPro.icns)
+if [ -f scripts/MacGuardPro.icns ]; then
+  cp scripts/MacGuardPro.icns "$APP/Contents/Resources/MacGuardPro.icns"
+fi
+
 cat > "$APP/Contents/MacOS/MacGuardPro" << 'WRAPPER_EOF'
 #!/bin/sh
 DIR=$(dirname "$0")
@@ -42,6 +47,8 @@ cat > "$APP/Contents/Info.plist" << 'PLIST_EOF'
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
+    <string>MacGuardPro</string>
+    <key>CFBundleIconFile</key>
     <string>MacGuardPro</string>
     <key>CFBundleIdentifier</key>
     <string>com.macguardpro.app</string>

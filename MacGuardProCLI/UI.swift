@@ -897,6 +897,18 @@ struct MacGuardRootView: View {
                 Text("Full Disk Access is required for complete scans — see the Permissions tab.")
             }
             .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Developer").font(.headline)
+                HStack(spacing: 10) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundColor(.blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Fahim Murshed").bold()
+                        Text("murshided@gmail.com").font(.caption).foregroundColor(.secondary)
+                    }
+                }
+            }
             Spacer()
         }
     }
