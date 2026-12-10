@@ -20,6 +20,9 @@ enum MacGuardUI {
         app.setActivationPolicy(.regular)
 
         let model = MacGuardViewModel()
+        let menuActions = AppMenuActions()
+        menuActions.model = model
+        installMacGuardMainMenu(actions: menuActions)
         let rootView = MacGuardRootView(model: model)
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
@@ -51,6 +54,56 @@ enum MacGuardUI {
         app.activate(ignoringOtherApps: true)
         app.run()
     }
+}
+
+final class AppMenuActions: NSObject {
+    weak var model: MacGuardViewModel?
+    
+    @objc func showAbout() {
+        DispatchQueue.main.async { [weak self] in
+            self?.model?.selectedTab = 10
+        }
+    }
+}
+
+func installMacGuardMainMenu(actions: AppMenuActions) {
+    let mainMenu = NSMenu()
+    
+    let appMenu = NSMenu(title: "MacGuard Pro")
+    let aboutItem = NSMenuItem(title: "About MacGuard Pro", action: #selector(AppMenuActions.showAbout), keyEquivalent: ",")
+    aboutItem.target = actions
+    appMenu.addItem(aboutItem)
+    appMenu.addItem(.separator())
+    appMenu.addItem(NSMenuItem(title: "Hide MacGuard Pro", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+    let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+    hideOthers.keyEquivalentModifierMask = [.command, .option]
+    appMenu.addItem(hideOthers)
+    appMenu.addItem(NSMenuItem(title: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: ""))
+    appMenu.addItem(.separator())
+    appMenu.addItem(NSMenuItem(title: "Quit MacGuard Pro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    let appItem = NSMenuItem(title: "MacGuard Pro", action: nil, keyEquivalent: "")
+    appItem.submenu = appMenu
+    mainMenu.addItem(appItem)
+    
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(NSMenuItem(title: "Cut", action: Selector("cut:"), keyEquivalent: "x"))
+    editMenu.addItem(NSMenuItem(title: "Copy", action: Selector("copy:"), keyEquivalent: "c"))
+    editMenu.addItem(NSMenuItem(title: "Paste", action: Selector("paste:"), keyEquivalent: "v"))
+    editMenu.addItem(NSMenuItem(title: "Select All", action: Selector("selectAll:"), keyEquivalent: "a"))
+    let editItem = NSMenuItem()
+    editItem.submenu = editMenu
+    mainMenu.addItem(editItem)
+    
+    let windowMenu = NSMenu(title: "Window")
+    windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m"))
+    windowMenu.addItem(NSMenuItem(title: "Zoom", action: #selector(NSWindow.zoom(_:)), keyEquivalent: ""))
+    windowMenu.addItem(.separator())
+    windowMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+    let windowItem = NSMenuItem()
+    windowItem.submenu = windowMenu
+    mainMenu.addItem(windowItem)
+    
+    NSApp.mainMenu = mainMenu
 }
 
 final class UIWindowDelegate: NSObject, NSWindowDelegate {
@@ -89,6 +142,7 @@ final class MacGuardViewModel: ObservableObject {
     @Published var allowlistEntries: [AllowlistEntry] = []
     @Published var isScanning = false
     @Published var statusText = "Ready"
+    @Published var errorLog: [String] = []
     @Published var modeName = "quick"
     @Published var customPath = ""
     @Published var severityFilter: ThreatSeverity?
@@ -167,7 +221,8 @@ final class MacGuardViewModel: ObservableObject {
             try scheduler.writeLaunchAgent(plistPath: launchAgentPath)
             statusText = "LaunchAgent plist written (not loaded)"
         } catch {
-            statusText = "Install failed: \\(error)"
+            statusText = "Install failed: \(error)"
+            logError(statusText)
         }
         reload()
     }
@@ -254,6 +309,7 @@ final class MacGuardViewModel: ObservableObject {
                 reload()
             } catch {
                 statusText = "Scan failed: \(error)"
+                logError(statusText)
             }
             isScanning = false
         }
@@ -269,6 +325,7 @@ final class MacGuardViewModel: ObservableObject {
             reload()
         } else {
             statusText = "Quarantine failed for \(path)"
+            logError(statusText)
         }
     }
 
@@ -304,6 +361,44 @@ final class MacGuardViewModel: ObservableObject {
         }
     }
 
+    func logError(_ message: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        errorLog.insert("[\(stamp)] \(message)", at: 0)
+        if errorLog.count > 50 { errorLog.removeLast(errorLog.count - 50) }
+    }
+    
+    func diagnosticsText() -> String {
+        var lines = [
+            "MacGuard Pro error report — \(ISO8601DateFormatter().string(from: Date()))",
+            "Version: 1.0.0 (dev build)",
+            "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Findings: \(findings.count) · Sessions: \(sessions.count) · Quarantined: \(quarantineRecords.count) · Allowlist: \(allowlistEntries.count) · Signatures: \(signatureCount)",
+            "",
+            "Recent errors:",
+        ]
+        lines += errorLog.isEmpty ? ["(none recorded this session)"] : errorLog
+        return lines.joined(separator: "\n")
+    }
+    
+    func copyErrorReport() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(diagnosticsText(), forType: .string)
+        statusText = "Error report copied to clipboard"
+    }
+    
+    func saveErrorReport() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.path + "/Downloads/MacGuardProReports"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let path = dir + "/error-report.txt"
+        do {
+            try diagnosticsText().write(toFile: path, atomically: true, encoding: .utf8)
+            statusText = "Error report saved to \(path)"
+        } catch {
+            statusText = "Save failed: \(error)"
+            logError(statusText)
+        }
+    }
+    
     func restoreQuarantine(_ record: QuarantineRecord) {
         statusText = PersistenceManager.shared.restoreQuarantine(id: record.id)
             ? "Restored \(record.originalPath ?? record.id.uuidString)"
@@ -349,6 +444,7 @@ final class MacGuardViewModel: ObservableObject {
             statusText = "Reports exported to current directory"
         } catch {
             statusText = "Export failed: \(error)"
+            logError(statusText)
         }
     }
 }
@@ -445,8 +541,11 @@ struct MacGuardRootView: View {
                 }
                 .disabled(model.isScanning)
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
                 Button("Export Reports") { model.exportReports() }
+                .keyboardShortcut("e", modifiers: .command)
                 Button("Reload") { model.reload() }
+                .keyboardShortcut("r", modifiers: .command)
             }
         }
     }
@@ -887,6 +986,35 @@ struct MacGuardRootView: View {
         }
     }
     
+    private func errorsSection() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Errors & Diagnostics").font(.headline)
+            Text("Recent problems encountered while running scans and actions. Copy or save this report to share with the developer.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            if model.errorLog.isEmpty {
+                Text("No errors recorded this session.").foregroundColor(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(model.errorLog.enumerated()), id: \.offset) { entry in
+                        Text(entry.element)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.red)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button("Copy Error Report") { model.copyErrorReport() }
+                Button("Save Report") { model.saveErrorReport() }
+                if !model.errorLog.isEmpty {
+                    Button("Clear") { model.errorLog.removeAll() }
+                }
+            }
+        }
+        .frame(maxWidth: 640, alignment: .leading)
+    }
+    
     private func aboutTab() -> some View {
         VStack(alignment: .leading, spacing: 14) {
                 Text("About MacGuard Pro").font(.title2).bold()
@@ -894,6 +1022,7 @@ struct MacGuardRootView: View {
                 Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
                     .frame(maxWidth: 640, alignment: .leading)
                 developerCard()
+                errorsSection()
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Data: \(model.findings.count) findings · \(model.sessions.count) sessions · \(model.quarantineRecords.count) quarantined · \(model.allowlistEntries.count) allowlist entries · \(model.signatureCount) signatures")
                     Text("Storage: ~/Library/Application Support/MacGuardPro/")
