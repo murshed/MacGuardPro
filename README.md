@@ -64,7 +64,7 @@ swift build   # produces the MacGuardPro library and the MacGuardProCLI executab
 ./.build/out/Products/Debug/MacGuardProCLI   # runs a quick scan, persists findings, writes macguard-report.json/.csv in the current directory
 ```
 
-The CLI runs a scan using all 11 built-in scanners concurrently (mode selectable: `scan quick|full|developer|wordpress|custom <path>|scheduled`; default `quick`. `quick`/`full`/`scheduled` run all 11 scanners; `developer` and `wordpress` run focused subsets; `custom` runs only `FileScanner` on the given path), marks findings covered by the allowlist (exact path, directory prefix, or SHA-256 via `allowlist add-hash <sha256>`) as allowlisted, persists findings + session to `~/Library/Application Support/MacGuardPro/`, and writes `macguard-report.json`, `.csv`, and `.pdf` to the current directory. `MacGuardProCLI signatures` loads the bundled threat-intel signatures (8 patterns in `MacGuardPro/Resources/Signatures/`) and matches them against persisted findings. A full quick scan takes a few minutes on a typical machine (`FileScanner` SHA-256-hashes `/Applications`; `CodeSigningVerifier` runs `codesign` + `spctl --assess` per app).
+The CLI runs a scan using all 11 built-in scanners concurrently (mode selectable: `scan quick|full|deep|developer|wordpress|custom <path>|scheduled`; default `quick`. `quick`/`full`/`scheduled` run all 11 scanners; `developer` and `wordpress` run focused subsets; `custom` runs only `FileScanner` on the given path), marks findings covered by the allowlist (exact path, directory prefix, or SHA-256 via `allowlist add-hash <sha256>`) as allowlisted, persists findings + session to `~/Library/Application Support/MacGuardPro/`, and writes `macguard-report.json`, `.csv`, and `.pdf` to the current directory. `MacGuardProCLI signatures` loads the bundled threat-intel signatures (8 patterns in `MacGuardPro/Resources/Signatures/`) and matches them against persisted findings. A full quick scan takes a few minutes on a typical machine (`FileScanner` SHA-256-hashes `/Applications`; `CodeSigningVerifier` runs `codesign` + `spctl --assess` per app).
 
 ## Features
 
@@ -78,6 +78,14 @@ The CLI runs a scan using all 11 built-in scanners concurrently (mode selectable
 - **Scheduled scans**: `ScanScheduler` runs periodic scans via `DispatchSourceTimer`; `writeLaunchAgent(plistPath:)` writes a LaunchAgent plist.
 - **Endpoint security**: `FSEventsMonitor` watches real-time file system changes (stretch goal).
 - **Permissions**: Full Disk Access via TCC (user grant), endpoint security via FSEvents (stretch goal).
+- **Smart Care**: one-flow health run — malware scan + cleanup measurement + duplicate scan + browser caches + startup + system snapshot, producing a 0-100 health score.
+- **Cleanup**: system/app/developer caches, logs, broken (.part/.crdownload) downloads, unused language (.lproj) folders and leftover Application Support data; items are revealed in Finder or moved reversibly to Trash. Includes exact-duplicate finder (SHA-256), similar-image grouping, large/old "My Clutter" files and browser cache/history cleaning (Chrome/Chromium/Brave/Edge/Firefox/Safari/Arc; passwords/bookmarks/cookies untouched).
+- **Protection (Moonlock-style)**: Quick / Normal / Deep scan modes (Deep = all 11 scanners incl. credential/process/network), privacy shortcuts to browser-trace clearing and permissions.
+- **Performance**: startup/login item manager (disable user items reversibly, re-enable any time), maintenance actions — empty Trash, flush DNS cache, verify disk, purge inactive memory.
+- **Applications**: installed-app inventory, uninstall with leftover support files (to Trash), app reset (caches/prefs to Trash), Sparkle-feed update checks.
+- **Space Lens**: slice-and-dice visual size map of any folder with click-to-drill-down.
+- **Cloud Cleanup**: iCloud Drive / Google Drive / OneDrive / Dropbox local folders inventory and largest-file clearing (to Trash).
+- **Monitor + menu bar**: live CPU load, memory pressure, battery and storage, top-CPU apps; a menu-bar status item (shield icon) shows the same stats in a popover with Open/Quit. Native app menu (About ⌘,, Hide ⌘H, Quit ⌘Q) plus shortcuts ⌘⇧↩ Run Scan, ⌘E Export, ⌘R Reload; the About tab has an error log with copy/save diagnostics sharing.
 
 ## Documentation
 
