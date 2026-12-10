@@ -527,7 +527,7 @@ final class MacGuardViewModel: ObservableObject {
     func diagnosticsText() -> String {
         var lines = [
             "MacGuard Pro error report — \(ISO8601DateFormatter().string(from: Date()))",
-            "Version: 1.0.2",
+            "Version: 1.0.3",
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Findings: \(findings.count) · Sessions: \(sessions.count) · Quarantined: \(quarantineRecords.count) · Allowlist: \(allowlistEntries.count) · Signatures: \(signatureCount)",
             "",
@@ -1334,10 +1334,11 @@ struct MacGuardRootView: View {
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(Color.white.opacity(0.22))
+                    .background(Color.black.opacity(0.20))
                     .foregroundColor(.white)
                     .cornerRadius(10)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.35), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.45), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.18), radius: 4, x: 0, y: 2)
                 }
                 .disabled(model.isBusy("smartcare"))
                 Button {
@@ -1739,7 +1740,7 @@ struct MacGuardRootView: View {
     private func aboutTab() -> some View {
         VStack(alignment: .leading, spacing: 14) {
                 Text("About MacGuard Pro").font(.title2).bold()
-                Text("Version 1.0.2")
+                Text("Version 1.0.3")
                 Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
                     .frame(maxWidth: 640, alignment: .leading)
                 developerCard()

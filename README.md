@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey.svg)](#requirements)
 [![Swift](https://img.shields.io/badge/Swift-5.9%20%2F%206.x-orange.svg)](https://swift.org)
 [![UI](https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-blue.svg)](#interface)
-[![Version](https://img.shields.io/badge/version-1.0.2-green.svg)](#getting-started)
+[![Version](https://img.shields.io/badge/version-1.0.3-green.svg)](#getting-started)
 
 11 concurrent scanners · Smart Care health score · Cleanup · Protection · Performance · Applications · Space Lens · Cloud Cleanup · live Monitor & menu-bar widget
 
@@ -19,7 +19,7 @@
 
 ---
 
-<img src="docs/screenshots/dashboard.png" width="880" alt="MacGuard Pro dashboard — Overview with findings statistics, severity breakdown and top scanners">
+<img src="docs/screenshots/dashboard.png" width="880" alt="MacGuard Pro dashboard — hero summary with Run Scan and Smart Care, quick-action tiles, findings statistics, severity breakdown and top scanners">
 
 ## ✨ Features
 
@@ -86,12 +86,13 @@ Live **CPU load, memory pressure, battery, disk storage** and the **top-CPU ("tr
 
 ## 🖥️ Interface
 
-A 19-section SwiftUI sidebar app (window auto-fits ~84%×88% of your display; no scrolling on the dashboard or About):
+A 19-section SwiftUI sidebar app (window auto-fits ~84%×88% of your display):
 
 **Overview · Smart Care · Cleanup · Protection · Performance · Applications · Space Lens · Cloud Cleanup · Monitor · Findings · History · Quarantine · Allowlist · Permissions · Signatures · Reports · Schedule · Settings · About**
 
 Highlights:
 
+- **Dashboard** — gradient hero card with your security summary and one-tap **Run Scan** / **Smart Care**, quick-action tiles, and gradient stat cards
 - **Findings** — severity filtering, per-finding quarantine/allowlist, and a one-click **Clean Threats** button (quarantine-based, reversible)
 - **Quarantine** — restore or permanently delete quarantined files
 - **Native menus & shortcuts** — *About ⌘,*, *Hide ⌘H*, *Quit ⌘Q*, *Minimize ⌘M*, *Close ⌘W*; **⌘⇧↩** Run Scan · **⌘E** Export · **⌘R** Reload
@@ -189,6 +190,7 @@ flowchart LR
 ```
 MacGuardPro/
 ├── Package.swift                  # SPM: library + CLI + verify tool (macOS 14+)
+├── install.sh                     # one-step installer (clears quarantine — no Gatekeeper prompt)
 ├── MacGuardProCLI/
 │   ├── main.swift                 # CLI commands (scan, export, quarantine, …)
 │   └── UI.swift                   # SwiftUI app — 19 tabs, menus, shortcuts, menu-bar monitor
@@ -210,16 +212,16 @@ MacGuardPro/
 │   │   └── DeveloperInfo.swift    # About-tab developer profile data
 │   └── Resources/                 # bundled signatures, developer photo
 ├── Tests/
-│   ├── MacGuardProVerify/         # 50 behavioral checks (executable)
+│   ├── MacGuardProVerify/         # 70 behavioral checks (executable)
 │   └── MacGuardProTests/          # SimpleTests.swift source checks
-└── scripts/                       # make-app.sh, icon generator, entitlements
+└── scripts/                       # make-app.sh (app + DMG), make-icon, notarize.sh, entitlements
 ```
 
 ## ✅ Testing
 
 ```bash
 swift build
-./.build/out/Products/Debug/MacGuardProVerify        # 50 checks: signatures, CSV/PDF, coordinator
+./.build/out/Products/Debug/MacGuardProVerify        # 70 checks: signatures, CSV/PDF, coordinator
                                                    # allowlist/exclusions, scanner fixtures (self-cleaning),
                                                    # cleanup/duplicates/space/apps/monitor/Smart Care…
 swift Tests/MacGuardProTests/SimpleTests.swift       # API/source checks
@@ -235,6 +237,7 @@ _(XCTest can't resolve in a CommandLineTools-only toolchain, hence the plain-exe
 | [PRIVACY.md](PRIVACY.md) | What data is collected and where it stays |
 | [LIMITATIONS.md](LIMITATIONS.md) | Known limitations (non-sandboxed design, FSEvents vs Endpoint Security…) |
 | [ROADMAP.md](ROADMAP.md) | Development roadmap & phase history |
+| [RELEASING.md](RELEASING.md) | Release checklist — version bumps, README + screenshot refresh, tagging |
 
 **Your data lives at** `~/Library/Application Support/MacGuardPro/` — findings, sessions, quarantine records, allowlist, settings and downloaded signature feeds. Nothing is uploaded anywhere; the only network calls are the ones you trigger (signature feed updates, Sparkle update checks).
 
