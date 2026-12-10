@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey.svg)](#requirements)
 [![Swift](https://img.shields.io/badge/Swift-5.9%20%2F%206.x-orange.svg)](https://swift.org)
 [![UI](https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-blue.svg)](#interface)
-[![Version](https://img.shields.io/badge/version-1.0.1-green.svg)](#getting-started)
+[![Version](https://img.shields.io/badge/version-1.0.2-green.svg)](#getting-started)
 
 11 concurrent scanners · Smart Care health score · Cleanup · Protection · Performance · Applications · Space Lens · Cloud Cleanup · live Monitor & menu-bar widget
 

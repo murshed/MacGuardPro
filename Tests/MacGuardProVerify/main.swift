@@ -336,6 +336,146 @@ try? FileManager.default.removeItem(atPath: svcDir)
 check(!FileManager.default.fileExists(atPath: svcDir), "service fixtures cleaned up")
 
 
+// MARK: - Functional feature tests (every user-facing feature, fixture-based)
+
+func purgeTrashNamed(_ name: String) {
+    let trash = NSHomeDirectory() + "/.Trash"
+    if let names = try? FileManager.default.contentsOfDirectory(atPath: trash) {
+        for entry in names where entry == name || entry.hasPrefix(name + " ") || entry.hasPrefix(name + ".") {
+            try? FileManager.default.removeItem(atPath: (trash as NSString).appendingPathComponent(entry))
+        }
+    }
+}
+
+let fnDir = NSHomeDirectory() + "/macguard-verify-fn"
+try? FileManager.default.removeItem(atPath: fnDir)
+try? FileManager.default.createDirectory(atPath: fnDir, withIntermediateDirectories: true)
+
+// 1) Maintenance: emptyTrash on a fixture trash dir
+let trashFixture = fnDir + "/TrashFixture"
+try? FileManager.default.createDirectory(atPath: trashFixture + "/sub", withIntermediateDirectories: true)
+try! "x".write(toFile: trashFixture + "/a.txt", atomically: true, encoding: .utf8)
+try! "y".write(toFile: trashFixture + "/sub/b.txt", atomically: true, encoding: .utf8)
+let emptyResult = MaintenanceService.emptyTrash(trashDir: trashFixture)
+let trashLeft = (try? FileManager.default.contentsOfDirectory(atPath: trashFixture)) ?? ["still-there"]
+check(emptyResult.action == "Empty Trash" && trashLeft.isEmpty, "emptyTrash fixture dir emptied (\(emptyResult.detail))")
+
+// 2) Maintenance: freeMemory + disk check return results (purge may need root — either way it must report)
+let memResult = MaintenanceService.freeMemory()
+check(!memResult.action.isEmpty && !memResult.detail.isEmpty, "freeMemory reports: \(memResult.detail.prefix(70))")
+let diskResult = MaintenanceService.checkDiskPermissions()
+check(!diskResult.action.isEmpty && !diskResult.detail.isEmpty, "checkDiskPermissions reports: \(diskResult.detail.prefix(70))")
+
+// 3) CleanupService.clean moves fixture to Trash (reversible)
+let cleanMe = fnDir + "/cleanme.tmp"
+try! "junk".write(toFile: cleanMe, atomically: true, encoding: .utf8)
+let movedClean = CleanupService.clean(items: [CleanupItem(path: cleanMe, category: .appCaches, sizeBytes: 4, detail: "test")])
+check(movedClean == 1 && !FileManager.default.fileExists(atPath: cleanMe), "CleanupService.clean trashes item")
+purgeTrashNamed("cleanme.tmp")
+
+// 4) BrowserCleaner.clean: cache only, then history when requested
+let cacheDir = fnDir + "/ChromeCache"
+let histFile = fnDir + "/History"
+try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+try! "c".write(toFile: cacheDir + "/f.bin", atomically: true, encoding: .utf8)
+try! "h".write(toFile: histFile, atomically: true, encoding: .utf8)
+let fp = BrowserFootprint(browser: "VerifyBrowser", cachePaths: [cacheDir], historyPaths: [histFile], cacheBytes: 1, historyBytes: 1)
+let cleanedCache = BrowserCleaner.clean(fp, includeHistory: false)
+check(cleanedCache >= 1 && !FileManager.default.fileExists(atPath: cacheDir) && FileManager.default.fileExists(atPath: histFile), "BrowserCleaner removes cache, keeps history by default")
+let cleanedHist = BrowserCleaner.clean(fp, includeHistory: true)
+check(!FileManager.default.fileExists(atPath: histFile), "BrowserCleaner removes history when requested (\(cleanedHist))")
+purgeTrashNamed("ChromeCache"); purgeTrashNamed("History")
+
+// 5) CloudCleanupService.clear moves fixture to Trash
+let cloudFile = fnDir + "/cloudjunk.bin"
+try! "z".write(toFile: cloudFile, atomically: true, encoding: .utf8)
+let clearedCloud = CloudCleanupService.clear(items: [CloudItem(service: "VerifyCloud", path: cloudFile, sizeBytes: 1, modified: nil)])
+check(clearedCloud == 1 && !FileManager.default.fileExists(atPath: cloudFile), "CloudCleanupService.clear trashes item")
+purgeTrashNamed("cloudjunk.bin")
+
+// 6) AppManagerService: support-path detection, reset, uninstall (fixtures)
+let fmVerify = FileManager.default
+let supportCache = NSHomeDirectory() + "/Library/Caches/com.macguard.verifyapp"
+let supportPlist = NSHomeDirectory() + "/Library/Preferences/com.macguard.verifyapp.plist"
+try? fmVerify.createDirectory(atPath: supportCache, withIntermediateDirectories: true)
+try! "p".write(toFile: supportPlist, atomically: true, encoding: .utf8)
+let fakeAppPath = fnDir + "/VerifyApp.app"
+try? fmVerify.createDirectory(atPath: fakeAppPath + "/Contents", withIntermediateDirectories: true)
+let fakeApp = InstalledApp(name: "VerifyApp", path: fakeAppPath, bundleID: "com.macguard.verifyapp", version: "1.0", sizeBytes: 1, lastUsed: nil)
+let foundSupport = AppManagerService.supportPaths(for: "com.macguard.verifyapp")
+check(foundSupport.count >= 2, "supportPaths detects leftovers (\(foundSupport.count))")
+let resetCount = AppManagerService.reset(fakeApp)
+check(resetCount >= 2 && !fmVerify.fileExists(atPath: supportCache) && !fmVerify.fileExists(atPath: supportPlist), "AppManagerService.reset trashes support files (\(resetCount))")
+purgeTrashNamed("com.macguard.verifyapp"); purgeTrashNamed("com.macguard.verifyapp.plist")
+try? fmVerify.createDirectory(atPath: supportCache, withIntermediateDirectories: true)
+let (appRemoved, supportRemoved) = AppManagerService.uninstall(fakeApp)
+check(appRemoved && !fmVerify.fileExists(atPath: fakeAppPath) && supportRemoved >= 1, "AppManagerService.uninstall trashes app + support (\(supportRemoved))")
+purgeTrashNamed("VerifyApp.app"); purgeTrashNamed("com.macguard.verifyapp")
+try? fmVerify.removeItem(atPath: supportCache)
+
+// 7) StartupManagerService: disable/enable round-trip on a fixture LaunchAgent
+let verifyLabel = "com.macguardpro.verifytest"
+let verifyPlistPath = NSHomeDirectory() + "/Library/LaunchAgents/\(verifyLabel).plist"
+let verifyPlist: [String: Any] = ["Label": verifyLabel, "Program": "/bin/true", "RunAtLoad": false]
+let plistData = try! PropertyListSerialization.data(fromPropertyList: verifyPlist, format: .xml, options: 0)
+try! plistData.write(to: URL(filePath: verifyPlistPath))
+let startupNow = await StartupManagerService.items()
+let fixtureItem = startupNow.first { $0.label == verifyLabel }
+check(fixtureItem != nil, "StartupManagerService lists fixture item")
+if let fixtureItem {
+    let disabledOK = StartupManagerService.disable(fixtureItem)
+    let disabledPath = NSHomeDirectory() + "/Library/Application Support/MacGuardPro/DisabledStartupItems/\(verifyLabel).plist"
+    check(disabledOK && !fmVerify.fileExists(atPath: verifyPlistPath) && fmVerify.fileExists(atPath: disabledPath), "StartupManagerService.disable moves plist aside")
+    let enabledOK = StartupManagerService.enable(label: verifyLabel)
+    check(enabledOK && fmVerify.fileExists(atPath: verifyPlistPath), "StartupManagerService.enable restores plist")
+}
+try? fmVerify.removeItem(atPath: verifyPlistPath)
+try? fmVerify.removeItem(atPath: NSHomeDirectory() + "/Library/Application Support/MacGuardPro/DisabledStartupItems/\(verifyLabel).plist")
+
+// 8) SpaceLensService.tree on a fixture hierarchy
+let spaceRoot = fnDir + "/spacetree"
+try? fmVerify.createDirectory(atPath: spaceRoot + "/big", withIntermediateDirectories: true)
+try! Data(repeating: 65, count: 2_000_000).write(to: URL(filePath: spaceRoot + "/big/blob.bin"))
+try! "tiny".write(toFile: spaceRoot + "/small.txt", atomically: true, encoding: .utf8)
+let tree = await SpaceLensService.tree(forRoot: spaceRoot)
+check(tree.first?.name == "big" && (tree.first?.sizeBytes ?? 0) >= 2_000_000, "SpaceLensService.tree sizes fixture (\(tree.first?.name ?? "?") \(tree.first?.sizeBytes ?? 0))")
+
+// 9) ClutterFinder: sparse 201MB old file is flagged
+let clutterDir = fnDir + "/clutter"
+try? fmVerify.createDirectory(atPath: clutterDir, withIntermediateDirectories: true)
+let bigOldPath = clutterDir + "/big-old.dat"
+fmVerify.createFile(atPath: bigOldPath, contents: nil)
+if let handle = try? FileHandle(forWritingTo: URL(filePath: bigOldPath)) {
+    try? handle.truncate(atOffset: 201 * 1024 * 1024)
+    try? handle.close()
+}
+try? fmVerify.setAttributes([.modificationDate: Date().addingTimeInterval(-200 * 86400)], ofItemAtPath: bigOldPath)
+let clutter = await ClutterFinder.find(in: [clutterDir])
+check(clutter.contains { $0.path == bigOldPath }, "ClutterFinder flags large+old file (\(clutter.count) found)")
+
+// 10) SimilarImageFinder: two copies of the bundled developer photo group together
+let imgDir = fnDir + "/images"
+try? fmVerify.createDirectory(atPath: imgDir, withIntermediateDirectories: true)
+if let photo = DeveloperInfo.photoData {
+    try! photo.write(to: URL(filePath: imgDir + "/a.jpg"))
+    try! photo.write(to: URL(filePath: imgDir + "/b.jpg"))
+}
+let similar = await SimilarImageFinder.find(in: [imgDir])
+check(similar.contains { $0.paths.count >= 2 }, "SimilarImageFinder groups identical photos (\(similar.count) group(s))")
+
+// 11) SmartCareService.run with stub malware stage over fixture roots
+let careReport = try! await SmartCareService.run(roots: [fnDir]) { (0, 0) }
+check(careReport.malwareFindings == 0 && careReport.healthScore >= 0 && careReport.healthScore <= 100, "SmartCareService.run completes (health \(careReport.healthScore))")
+check(careReport.startupItemCount >= 0 && careReport.diskTotalBytes > 0, "SmartCareService report fields populated")
+
+// 12) SystemMonitor top processes come back from /bin/ps
+let snap2 = SystemMonitor.snapshot()
+check(!snap2.topProcesses.isEmpty, "SystemMonitor.topProcesses non-empty (\(snap2.topProcesses.first?.name ?? "none"))")
+
+// Self-cleanup
+try? fmVerify.removeItem(atPath: fnDir)
+check(!fmVerify.fileExists(atPath: fnDir), "functional fixtures cleaned up")
+
 if failures > 0 {
     print("VERIFY FAILED: \(failures) failure(s)")
     exit(1)

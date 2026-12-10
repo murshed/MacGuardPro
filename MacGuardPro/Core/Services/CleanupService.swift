@@ -44,44 +44,11 @@ public struct CleanupItem: Identifiable, Sendable, Hashable {
 /// Finds reclaimable clutter. Cleaning always moves items to the Trash
 /// (reversible) rather than deleting outright; the UI lets the user
 /// review each item in Finder first.
+///
+/// Sizes are computed with single-pass child accumulation so scanning
+/// large trees (~/Library/Caches, Application Support) stays fast.
 public enum CleanupService {
     private static var home: String { NSHomeDirectory() }
-
-    /// Roots scanned per category. Only paths the current user can read
-    /// without Full Disk Access are guaranteed; others simply yield 0.
-    private static func roots(for category: CleanupCategory) -> [(path: String, detail: String)] {
-        switch category {
-        case .systemCaches:
-            return [
-                ("/Library/Caches", "System-wide caches"),
-                (home + "/Library/Caches/com.apple.Safari", "Safari cache"),
-            ]
-        case .appCaches:
-            return [(home + "/Library/Caches", "Per-user app caches")]
-        case .logFiles:
-            return [
-                (home + "/Library/Logs", "User logs"),
-                ("/Library/Logs", "System logs"),
-                ("/var/log", "System log files"),
-            ]
-        case .brokenDownloads:
-            return [(home + "/Downloads", "Partial / interrupted downloads")]
-        case .languageFiles:
-            return [(home + "/Library/Preferences", "Unused localizations are subfolders of apps; see detail")]
-        case .leftoverAppData:
-            return [(home + "/Library/Application Support", "Support files of removed apps")]
-        case .developerCaches:
-            return [
-                (home + "/.cache", "Tool caches (~/.cache)"),
-                (home + "/Library/Caches/pip", "pip cache"),
-                (home + "/Library/Caches/Yarn", "Yarn cache"),
-                (home + "/Library/Developer/Xcode/DerivedData", "Xcode DerivedData"),
-                (home + "/Library/Developer/CoreSimulator", "Simulator runtimes cache"),
-            ]
-        case .trash:
-            return [(home + "/.Trash", "Trash contents")]
-        }
-    }
 
     public static func scan(categories: [CleanupCategory] = CleanupCategory.allCases,
                             minSizeBytes: Int64 = 0) async -> [CleanupItem] {
@@ -95,43 +62,53 @@ public enum CleanupService {
     }
 
     public static func scanCategory(_ category: CleanupCategory, minSizeBytes: Int64 = 0) -> [CleanupItem] {
-        var items: [CleanupItem] = []
         let fm = FileManager.default
-        for root in roots(for: category) {
-            switch category {
-            case .brokenDownloads:
-                items.append(contentsOf: brokenDownloads(in: root.path, minSize: minSizeBytes))
-            case .languageFiles:
-                items.append(contentsOf: languageFiles(minSize: minSizeBytes))
-            case .leftoverAppData:
-                items.append(contentsOf: leftoverAppData(in: root.path, minSize: minSizeBytes))
-            case .appCaches where root.path.hasSuffix("/Library/Caches"):
-                // Per-bundle subfolders, skipping system-critical ones.
-                items.append(contentsOf: subfolders(of: root.path, category: category, detail: root.detail, minSize: minSizeBytes, skip: ["com.apple.Safari"]))
-            case .systemCaches:
-                items.append(contentsOf: subfolders(of: root.path, category: category, detail: root.detail, minSize: minSizeBytes, skip: []))
-            default:
-                let size = FileSizeHelper.size(atPath: root.path)
-                if size > 0, size >= minSizeBytes, fm.fileExists(atPath: root.path) {
-                    items.append(CleanupItem(path: root.path, category: category, sizeBytes: size, detail: root.detail))
-                }
+        var items: [CleanupItem] = []
+        func add(_ path: String, _ detail: String, _ size: Int64) {
+            if size >= max(minSizeBytes, 1) {
+                items.append(CleanupItem(path: path, category: category, sizeBytes: size, detail: detail))
+            }
+        }
+        switch category {
+        case .systemCaches:
+            for child in FileSizeHelper.childSizes(of: "/Library/Caches") {
+                add(child.path, "System-wide caches", child.sizeBytes)
+            }
+            let safari = home + "/Library/Caches/com.apple.Safari"
+            if fm.fileExists(atPath: safari) {
+                add(safari, "Safari cache", FileSizeHelper.size(atPath: safari))
+            }
+        case .appCaches:
+            for child in FileSizeHelper.childSizes(of: home + "/Library/Caches") where child.name != "com.apple.Safari" {
+                add(child.path, "Per-user app caches", child.sizeBytes)
+            }
+        case .logFiles:
+            for (path, detail) in [(home + "/Library/Logs", "User logs"), ("/Library/Logs", "System logs"), ("/var/log", "System log files")] where fm.fileExists(atPath: path) {
+                add(path, detail, FileSizeHelper.size(atPath: path))
+            }
+        case .brokenDownloads:
+            items.append(contentsOf: brokenDownloads(in: home + "/Downloads", minSize: minSizeBytes))
+        case .languageFiles:
+            items.append(contentsOf: languageFiles(minSize: minSizeBytes))
+        case .leftoverAppData:
+            items.append(contentsOf: leftoverAppData(minSize: minSizeBytes))
+        case .developerCaches:
+            for (path, detail) in [
+                (home + "/.cache", "Tool caches (~/.cache)"),
+                (home + "/Library/Caches/pip", "pip cache"),
+                (home + "/Library/Caches/Yarn", "Yarn cache"),
+                (home + "/Library/Developer/Xcode/DerivedData", "Xcode DerivedData"),
+                (home + "/Library/Developer/CoreSimulator", "Simulator runtimes cache"),
+            ] where fm.fileExists(atPath: path) {
+                add(path, detail, FileSizeHelper.size(atPath: path))
+            }
+        case .trash:
+            let trash = home + "/.Trash"
+            if fm.fileExists(atPath: trash) {
+                add(trash, "Trash contents", FileSizeHelper.size(atPath: trash))
             }
         }
         return items
-    }
-
-    private static func subfolders(of root: String, category: CleanupCategory, detail: String, minSize: Int64, skip: Set<String>) -> [CleanupItem] {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: root) else { return [] }
-        var out: [CleanupItem] = []
-        for name in names where !skip.contains(name) {
-            let path = (root as NSString).appendingPathComponent(name)
-            let size = FileSizeHelper.size(atPath: path)
-            if size >= max(minSize, 1) {
-                out.append(CleanupItem(path: path, category: category, sizeBytes: size, detail: detail))
-            }
-        }
-        return out
     }
 
     private static func brokenDownloads(in dir: String, minSize: Int64) -> [CleanupItem] {
@@ -152,7 +129,7 @@ public enum CleanupService {
     }
 
     /// .lproj localization folders inside /Applications bundles that are
-    /// not the user's preferred language. Size is what can be reclaimed.
+    /// not the user's preferred language.
     private static func languageFiles(minSize: Int64) -> [CleanupItem] {
         let preferred = Locale.preferredLanguages.first.map { String($0.prefix(2)).lowercased() } ?? "en"
         let fm = FileManager.default
@@ -160,10 +137,7 @@ public enum CleanupService {
         for appsDir in ["/Applications", home + "/Applications"] {
             guard let apps = try? fm.contentsOfDirectory(atPath: appsDir) else { continue }
             for app in apps where app.hasSuffix(".app") {
-                let resources = "/Applications/\(app)/Contents/Resources"
-                let altPath = (appsDir as NSString).appendingPathComponent(app)
-                let resPath = (altPath as NSString).appendingPathComponent("Contents/Resources")
-                _ = resources
+                let resPath = ((appsDir as NSString).appendingPathComponent(app) as NSString).appendingPathComponent("Contents/Resources")
                 guard let subs = try? fm.contentsOfDirectory(atPath: resPath) else { continue }
                 for sub in subs where sub.hasSuffix(".lproj") {
                     let lang = String(sub.dropLast(6)).lowercased()
@@ -180,9 +154,9 @@ public enum CleanupService {
     }
 
     /// Application Support folders whose app no longer exists in /Applications.
-    private static func leftoverAppData(in dir: String, minSize: Int64) -> [CleanupItem] {
+    private static func leftoverAppData(minSize: Int64) -> [CleanupItem] {
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return [] }
+        let supportDir = home + "/Library/Application Support"
         let appNames: [String] = {
             var all: [String] = []
             for appsDir in ["/Applications", home + "/Applications"] {
@@ -193,16 +167,13 @@ public enum CleanupService {
             return all
         }()
         var out: [CleanupItem] = []
-        for name in names {
-            let lower = name.lowercased()
-            // Known always-present system/support dirs are never flagged.
+        for child in FileSizeHelper.childSizes(of: supportDir) {
+            let lower = child.name.lowercased()
             if SystemMonitor.knownSupportDirs.contains(lower) { continue }
             let matched = appNames.contains { app in lower.contains(app) || app.contains(lower) }
             if matched { continue }
-            let path = (dir as NSString).appendingPathComponent(name)
-            let size = FileSizeHelper.size(atPath: path)
-            if size >= max(minSize, 1024 * 1024) {
-                out.append(CleanupItem(path: path, category: .leftoverAppData, sizeBytes: size, detail: "No matching app in /Applications"))
+            if child.sizeBytes >= max(minSize, 1024 * 1024) {
+                out.append(CleanupItem(path: child.path, category: .leftoverAppData, sizeBytes: child.sizeBytes, detail: "No matching app in /Applications"))
             }
         }
         return out

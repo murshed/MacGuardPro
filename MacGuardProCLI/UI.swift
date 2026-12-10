@@ -289,7 +289,9 @@ final class MacGuardViewModel: ObservableObject {
     @Published var newSettingValue = ""
     @Published var launchAgentInstalled = false
     // MARK: Smart Care / Cleanup / Protection / Performance / Applications / Space / Cloud / Monitor
-    @Published var isFeatureBusy = false
+    @Published var busyFeatures: Set<String> = []
+    var isFeatureBusy: Bool { !busyFeatures.isEmpty }
+    func isBusy(_ id: String) -> Bool { busyFeatures.contains(id) }
     @Published var smartCareReport: SmartCareReport?
     @Published var cleanupItems: [CleanupItem] = []
     @Published var cleanupMinSizeMB = 1.0
@@ -525,7 +527,7 @@ final class MacGuardViewModel: ObservableObject {
     func diagnosticsText() -> String {
         var lines = [
             "MacGuard Pro error report — \(ISO8601DateFormatter().string(from: Date()))",
-            "Version: 1.0.1",
+            "Version: 1.0.2",
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Findings: \(findings.count) · Sessions: \(sessions.count) · Quarantined: \(quarantineRecords.count) · Allowlist: \(allowlistEntries.count) · Signatures: \(signatureCount)",
             "",
@@ -604,13 +606,42 @@ final class MacGuardViewModel: ObservableObject {
     }
     // MARK: - Smart Care / Cleanup / Protection / Performance / Applications / Space / Cloud / Monitor actions
 
-    private func featureTask(_ status: String, _ work: @escaping () async -> Void) {
-        guard !isFeatureBusy else { return }
-        isFeatureBusy = true
+    private func featureTask(_ id: String, _ status: String, _ work: @escaping () async -> Void) {
+        if busyFeatures.contains(id) {
+            statusText = "\(featureDisplayName(id)) is already running — please wait…"
+            return
+        }
+        busyFeatures.insert(id)
         statusText = status
         Task {
             await work()
-            isFeatureBusy = false
+            busyFeatures.remove(id)
+        }
+    }
+
+    private func featureDisplayName(_ id: String) -> String {
+        switch id {
+        case "smartcare": return "Smart Care"
+        case "cleanup-scan": return "Cleanup scan"
+        case "cleanup-clean": return "Cleanup"
+        case "duplicates": return "Duplicate finder"
+        case "duplicates-remove": return "Duplicate removal"
+        case "clutter": return "Clutter scan"
+        case "browsers": return "Browser inspection"
+        case "browser-clean": return "Browser cleanup"
+        case "startup": return "Startup items"
+        case "apps": return "App listing"
+        case "app-uninstall": return "Uninstall"
+        case "app-reset": return "App reset"
+        case "updates": return "Update check"
+        case "cloud": return "Cloud scan"
+        case "cloud-clear": return "Cloud cleanup"
+        case "space": return "Space Lens"
+        case "snapshot": return "System snapshot"
+        case "maintenance-all": return "Maintenance"
+        default:
+            if id.hasPrefix("maintenance-") { return String(id.dropFirst("maintenance-".count)) }
+            return id
         }
     }
 
@@ -619,7 +650,7 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func runSmartCare() {
-        featureTask("Smart Care running — malware, cleanup, duplicates, browsers…") {
+        featureTask("smartcare", "Smart Care running — malware, cleanup, duplicates, browsers…") {
             do {
                 let report = try await SmartCareService.run { [weak self] in
                     guard let self else { return (0, 0) }
@@ -658,7 +689,7 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func scanCleanup() {
-        featureTask("Scanning for clutter…") {
+        featureTask("cleanup-scan", "Scanning for clutter…") {
             let minBytes = Int64(self.cleanupMinSizeMB * 1024 * 1024)
             self.cleanupItems = await CleanupService.scan(minSizeBytes: minBytes)
             let total = self.cleanupItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
@@ -672,10 +703,12 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func cleanCleanupItems(_ items: [CleanupItem]) {
-        let moved = CleanupService.clean(items: items)
-        let paths = Set(items.map(\.path))
-        cleanupItems.removeAll { paths.contains($0.path) }
-        statusText = "Moved \(moved) item(s) to Trash (recoverable from Trash)"
+        featureTask("cleanup-clean", "Moving \(items.count) item(s) to Trash…") {
+            let moved = await Task.detached(priority: .utility) { CleanupService.clean(items: items) }.value
+            let paths = Set(items.map(\.path))
+            self.cleanupItems.removeAll { paths.contains($0.path) }
+            self.statusText = "Moved \(moved) item(s) to Trash (recoverable from Trash)"
+        }
     }
 
     func trashPath(_ path: String, doneMessage: String) {
@@ -688,7 +721,7 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func scanDuplicates() {
-        featureTask("Finding duplicate files…") {
+        featureTask("duplicates", "Finding duplicate files…") {
             self.duplicateGroups = await DuplicateFinder.find(in: self.rootsFromText())
             let total = DuplicateFinder.reclaimableBytes(in: self.duplicateGroups)
             self.statusText = "Duplicates: \(self.duplicateGroups.count) group(s), \(FileSizeHelper.formatted(total)) reclaimable"
@@ -697,17 +730,20 @@ final class MacGuardViewModel: ObservableObject {
 
     func removeDuplicateCopies(group: DuplicateGroup) {
         guard group.paths.count > 1 else { return }
-        var moved = 0
-        for path in group.paths.dropFirst() where FileSizeHelper.moveToTrash(path: path) {
-            moved += 1
+        featureTask("duplicates-remove", "Removing duplicate copies…") {
+            let paths = Array(group.paths.dropFirst())
+            let moved = await Task.detached(priority: .utility) { () -> Int in
+                var n = 0
+                for path in paths where FileSizeHelper.moveToTrash(path: path) { n += 1 }
+                return n
+            }.value
+            self.duplicateGroups.removeAll { $0.id == group.id }
+            self.statusText = "Removed \(moved) duplicate copie(s), kept 1 — \(FileSizeHelper.formatted(group.sizeBytes)) reclaimed"
         }
-        duplicateGroups.removeAll { $0.id == group.id }
-        statusText = "Removed \(moved) duplicate copie(s), kept 1 — \(FileSizeHelper.formatted(group.sizeBytes)) reclaimed"
-        if duplicateGroups.isEmpty { duplicateGroups = [] }
     }
 
     func scanClutter() {
-        featureTask("Scanning clutter & similar images…") {
+        featureTask("clutter", "Scanning clutter & similar images…") {
             self.clutterItems = await ClutterFinder.find(in: ClutterFinder.defaultRoots)
             self.similarImageGroups = await SimilarImageFinder.find(in: self.rootsFromText())
             self.statusText = "Clutter: \(self.clutterItems.count) large/old file(s), \(self.similarImageGroups.count) similar-image group(s)"
@@ -720,16 +756,19 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func scanBrowsers() {
-        featureTask("Inspecting browsers…") {
+        featureTask("browsers", "Inspecting browsers…") {
             self.browserFootprints = await BrowserCleaner.footprints()
             self.statusText = "Browsers: \(self.browserFootprints.count) found"
         }
     }
 
     func cleanBrowser(_ footprint: BrowserFootprint) {
-        let moved = BrowserCleaner.clean(footprint, includeHistory: clearBrowserHistory)
-        statusText = "Cleaned \(footprint.browser): \(moved) location(s) moved to Trash"
-        scanBrowsersRefresh()
+        let includeHistory = clearBrowserHistory
+        featureTask("browser-clean", "Cleaning \(footprint.browser)…") {
+            let moved = await Task.detached(priority: .utility) { BrowserCleaner.clean(footprint, includeHistory: includeHistory) }.value
+            self.statusText = "Cleaned \(footprint.browser): \(moved) location(s) moved to Trash"
+            self.scanBrowsersRefresh()
+        }
     }
 
     private func scanBrowsersRefresh() {
@@ -739,7 +778,7 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func loadStartupItems() {
-        featureTask("Loading startup items…") {
+        featureTask("startup", "Loading startup items…") {
             self.startupItems = await StartupManagerService.items()
             self.disabledStartupLabels = StartupManagerService.disabledLabels()
             self.statusText = "\(self.startupItems.count) startup item(s), \(self.disabledStartupLabels.count) disabled"
@@ -767,28 +806,32 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func loadInstalledApps() {
-        featureTask("Listing installed applications…") {
+        featureTask("apps", "Listing installed applications…") {
             self.installedApps = await AppManagerService.installedApps()
             self.statusText = "\(self.installedApps.count) application(s) installed"
         }
     }
 
     func uninstallApp(_ app: InstalledApp) {
-        let (removedApp, support) = AppManagerService.uninstall(app)
-        statusText = removedApp
-            ? "Uninstalled \(app.name) (+ \(support) support file(s) to Trash)"
-            : "Could not uninstall \(app.name) (may need admin rights)"
-        if !removedApp { logError(statusText) }
-        loadInstalledApps()
+        featureTask("app-uninstall", "Uninstalling \(app.name)…") {
+            let outcome = await Task.detached(priority: .utility) { AppManagerService.uninstall(app) }.value
+            self.statusText = outcome.appRemoved
+                ? "Uninstalled \(app.name) (+ \(outcome.supportRemoved) support file(s) to Trash)"
+                : "Could not uninstall \(app.name) (may need admin rights — check the app is not running)"
+            if !outcome.appRemoved { self.logError(self.statusText) }
+            self.loadInstalledApps()
+        }
     }
 
     func resetApp(_ app: InstalledApp) {
-        let removed = AppManagerService.reset(app)
-        statusText = "Reset \(app.name): \(removed) cache/preference file(s) moved to Trash"
+        featureTask("app-reset", "Resetting \(app.name)…") {
+            let removed = await Task.detached(priority: .utility) { AppManagerService.reset(app) }.value
+            self.statusText = "Reset \(app.name): \(removed) cache/preference file(s) moved to Trash"
+        }
     }
 
     func checkForAppUpdates() {
-        featureTask("Checking application updates (Sparkle feeds)…") {
+        featureTask("updates", "Checking application updates (Sparkle feeds)…") {
             if self.installedApps.isEmpty {
                 self.installedApps = await AppManagerService.installedApps()
             }
@@ -798,7 +841,7 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func scanCloud() {
-        featureTask("Scanning cloud folders…") {
+        featureTask("cloud", "Scanning cloud folders…") {
             self.cloudFolders = await CloudCleanupService.folders()
             self.cloudItems = await CloudCleanupService.largestItems()
             self.statusText = "Cloud: \(self.cloudFolders.count) folder(s), \(self.cloudItems.count) large file(s)"
@@ -806,14 +849,16 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func clearCloudItems(_ items: [CloudItem]) {
-        let moved = CloudCleanupService.clear(items: items)
-        let paths = Set(items.map(\.path))
-        cloudItems.removeAll { paths.contains($0.path) }
-        statusText = "Moved \(moved) cloud file(s) to Trash"
+        featureTask("cloud-clear", "Moving \(items.count) cloud file(s) to Trash…") {
+            let moved = await Task.detached(priority: .utility) { CloudCleanupService.clear(items: items) }.value
+            let paths = Set(items.map(\.path))
+            self.cloudItems.removeAll { paths.contains($0.path) }
+            self.statusText = "Moved \(moved) cloud file(s) to Trash"
+        }
     }
 
     func loadSpaceLens() {
-        featureTask("Mapping disk space…") {
+        featureTask("space", "Mapping disk space…") {
             self.spaceNodes = await SpaceLensService.tree(forRoot: self.spaceRootPath)
             self.statusText = "Space Lens: \(self.spaceNodes.count) item(s) in \(self.spaceRootPath)"
         }
@@ -825,30 +870,59 @@ final class MacGuardViewModel: ObservableObject {
             return
         }
         spaceRootPath = node.path
-        loadSpaceLens()
+        if busyFeatures.contains("space") {
+            // A map is already running: wait for it, then map the new folder
+            // instead of silently dropping the drill-in.
+            Task { [weak self] in
+                guard let self else { return }
+                var tries = 0
+                while self.busyFeatures.contains("space"), tries < 600 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    tries += 1
+                }
+                self.loadSpaceLens()
+            }
+        } else {
+            loadSpaceLens()
+        }
     }
 
     func goUpSpace() {
         let parent = (spaceRootPath as NSString).deletingLastPathComponent
         guard !parent.isEmpty, parent != spaceRootPath else { return }
         spaceRootPath = parent
-        loadSpaceLens()
+        if busyFeatures.contains("space") {
+            Task { [weak self] in
+                guard let self else { return }
+                var tries = 0
+                while self.busyFeatures.contains("space"), tries < 600 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    tries += 1
+                }
+                self.loadSpaceLens()
+            }
+        } else {
+            loadSpaceLens()
+        }
     }
 
     func refreshSystemSnapshot() {
-        systemSnapshot = SystemMonitor.snapshot()
+        featureTask("snapshot", "Reading system snapshot…") {
+            self.systemSnapshot = await Task.detached(priority: .utility) { SystemMonitor.snapshot() }.value
+        }
     }
 
     func runMaintenanceAction(_ action: String) {
-        featureTask("Running \(action)…") {
-            let result: MaintenanceService.Result
-            switch action {
-            case "Empty Trash": result = MaintenanceService.emptyTrash()
-            case "Flush DNS Cache": result = MaintenanceService.flushDNSCache()
-            case "Verify Disk Permissions": result = MaintenanceService.checkDiskPermissions()
-            case "Free Memory": result = MaintenanceService.freeMemory()
-            default: result = MaintenanceService.Result(action: action, success: false, detail: "Unknown action")
-            }
+        featureTask("maintenance-\(action)", "Running \(action)…") {
+            let result = await Task.detached(priority: .utility) { () -> MaintenanceService.Result in
+                switch action {
+                case "Empty Trash": return MaintenanceService.emptyTrash()
+                case "Flush DNS Cache": return MaintenanceService.flushDNSCache()
+                case "Verify Disk Permissions": return MaintenanceService.checkDiskPermissions()
+                case "Free Memory": return MaintenanceService.freeMemory()
+                default: return MaintenanceService.Result(action: action, success: false, detail: "Unknown action")
+                }
+            }.value
             self.maintenanceResults.insert(result, at: 0)
             self.statusText = "\(result.action): \(result.detail)"
             if !result.success { self.logError(self.statusText) }
@@ -856,7 +930,7 @@ final class MacGuardViewModel: ObservableObject {
     }
 
     func runAllMaintenance() {
-        featureTask("Running all maintenance tasks…") {
+        featureTask("maintenance-all", "Running all maintenance tasks…") {
             self.maintenanceResults = await MaintenanceService.runAll()
             let ok = self.maintenanceResults.filter(\.success).count
             self.statusText = "Maintenance: \(ok)/\(self.maintenanceResults.count) task(s) succeeded"
@@ -865,6 +939,48 @@ final class MacGuardViewModel: ObservableObject {
 }
 
 // MARK: - Views
+
+/// Gradient primary button: tinted fill, white semibold label, press feedback.
+struct PrimaryButtonStyle: ButtonStyle {
+    var tint: Color = .blue
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(.white)
+            .background(
+                LinearGradient(colors: [tint, tint.opacity(0.78)],
+                               startPoint: .top, endPoint: .bottom)
+            )
+            .cornerRadius(10)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color.white.opacity(0.25), lineWidth: 1)
+            )
+            .shadow(color: tint.opacity(0.35), radius: 6, x: 0, y: 3)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+    }
+}
+
+/// Compact capsule action button used for row-level actions (Finder, Clean, Run…).
+struct SmallButtonStyle: ButtonStyle {
+    var tint: Color = .blue
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(tint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(tint.opacity(configuration.isPressed ? 0.22 : 0.12))
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(tint.opacity(0.35), lineWidth: 1)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}
 
 struct MacGuardRootView: View {
     @ObservedObject var model: MacGuardViewModel
@@ -951,10 +1067,32 @@ struct MacGuardRootView: View {
     }
     
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("MacGuard Pro")
-                .font(.largeTitle)
-                .bold()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(LinearGradient(colors: [.blue, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Image(systemName: "shield.checkered")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+                .frame(width: 44, height: 44)
+                .shadow(color: .blue.opacity(0.35), radius: 8, x: 0, y: 4)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("MacGuard Pro")
+                        .font(.system(size: 22, weight: .bold))
+                    Text("Security auditor · malware scanner · system care")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if model.isScanning {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Scanning…").font(.callout).foregroundColor(.secondary)
+                    }
+                }
+            }
             HStack(spacing: 8) {
                 Picker("Mode", selection: Binding(
                     get: { model.modeName },
@@ -973,19 +1111,28 @@ struct MacGuardRootView: View {
                     .frame(width: 280)
                 }
                 Button(action: { model.runScan() }) {
-                    if model.isScanning {
-                        ProgressView().controlSize(.small)
+                    HStack(spacing: 6) {
+                        if model.isScanning {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "play.fill").font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(model.isScanning ? "Scanning…" : "Run Scan")
+                            .font(.system(size: 13, weight: .semibold))
                     }
-                    Text(model.isScanning ? "Scanning…" : "Run Scan")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
                 }
+                .buttonStyle(PrimaryButtonStyle(tint: .blue))
                 .disabled(model.isScanning)
-                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-                Button("Export Reports") { model.exportReports() }
-                .keyboardShortcut("e", modifiers: .command)
-                Button("Reload") { model.reload() }
-                .keyboardShortcut("r", modifiers: .command)
+                smallAction("Export Reports", tint: .teal) { model.exportReports() }
+                    .keyboardShortcut("e", modifiers: .command)
+                smallAction("Reload") { model.reload() }
+                    .keyboardShortcut("r", modifiers: .command)
+                Spacer()
             }
+            Divider()
         }
     }
     
@@ -996,10 +1143,13 @@ struct MacGuardRootView: View {
                     .bold()
                 Spacer()
                 Button { model.cleanThreats() } label: {
-                    Label("Clean Threats (\(model.cleanableCount))", systemImage: "trash")
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash.fill").font(.system(size: 12, weight: .semibold))
+                        Text("Clean Threats (\(model.cleanableCount))").font(.system(size: 13, weight: .semibold))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 7)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .buttonStyle(PrimaryButtonStyle(tint: .red))
                 .disabled(model.cleanableCount == 0)
                     .help("Quarantine every file whose finding recommends quarantine (skips allowlisted and missing files). Reversible from the Quarantine tab.")
                 Picker("Severity", selection: Binding(
@@ -1127,18 +1277,10 @@ struct MacGuardRootView: View {
     }
     
     private func overviewTab() -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Overview")
-                        .font(.system(size: 26, weight: .semibold))
-                    Spacer()
-                    if let session = model.sessions.first {
-                        Text("Last scan \(dateText(session.startDate))")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                heroCard()
+                quickActionsRow()
                 LazyVGrid(columns: [
                     GridItem(.flexible(), spacing: 12),
                     GridItem(.flexible(), spacing: 12),
@@ -1151,37 +1293,148 @@ struct MacGuardRootView: View {
                     statCard("Sessions", value: "\(model.sessions.count)", icon: "clock.arrow.circlepath", tint: .purple)
                     statCard("Signature matches", value: "\(model.signatureMatches.count)", icon: "signature", tint: .teal)
                 }
-                
                 HStack(alignment: .top, spacing: 16) {
                     severityCard()
                         .frame(maxWidth: .infinity)
                     scannerCard()
                         .frame(maxWidth: .infinity)
                 }
-                
                 if let session = model.sessions.first {
                     latestSessionCard(session)
                 }
-                
                 Spacer(minLength: 4)
+            }
+            .padding(6)
         }
-        .padding(6)
+    }
+
+    private func heroCard() -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your Mac at a glance")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(.white)
+                Text(heroSummaryText)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            Spacer()
+            HStack(spacing: 10) {
+                Button {
+                    model.selectedTab = 11
+                    model.runSmartCare()
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.isBusy("smartcare") {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(model.isBusy("smartcare") ? "Running…" : "Smart Care")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Color.white.opacity(0.22))
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.35), lineWidth: 1))
+                }
+                .disabled(model.isBusy("smartcare"))
+                Button {
+                    model.runScan()
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.isScanning {
+                            ProgressView().controlSize(.small).tint(.blue)
+                        } else {
+                            Image(systemName: "play.fill").font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(model.isScanning ? "Scanning…" : "Run Scan")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Color.white)
+                    .foregroundColor(.blue)
+                    .cornerRadius(10)
+                }
+                .disabled(model.isScanning)
+            }
+        }
+        .padding(20)
+        .background(
+            LinearGradient(colors: [.blue, .indigo, .purple],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .cornerRadius(16)
+        .shadow(color: .blue.opacity(0.30), radius: 12, x: 0, y: 6)
+    }
+
+    private var heroSummaryText: String {
+        var parts: [String] = []
+        parts.append("\(model.findings.count) finding(s)")
+        if model.criticalHighCount > 0 {
+            parts.append("\(model.criticalHighCount) critical/high")
+        }
+        if let session = model.sessions.first {
+            parts.append("last scan \(dateText(session.startDate))")
+        }
+        return parts.isEmpty ? "Run a scan to see your security posture." : parts.joined(separator: " · ")
+    }
+
+    private func quickActionsRow() -> some View {
+        LazyVGrid(columns: [
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12),
+        ], spacing: 12) {
+            quickActionCard("Smart Care", "Full health check", icon: "sparkles", tint: .purple, tab: 11)
+            quickActionCard("Cleanup", "Caches & clutter", icon: "trash.fill", tint: .orange, tab: 12)
+            quickActionCard("Protection", "Malware engine", icon: "shield.checkered", tint: .blue, tab: 13)
+            quickActionCard("Performance", "Startup & memory", icon: "gauge.with.dots.needle.33percent", tint: .green, tab: 14)
+        }
+    }
+
+    private func quickActionCard(_ title: String, _ subtitle: String, icon: String, tint: Color, tab: Int) -> some View {
+        Button { model.selectedTab = tab } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(LinearGradient(colors: [tint, tint.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+                    .cornerRadius(10)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
+                    Text(subtitle).font(.caption).foregroundColor(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundColor(.secondary.opacity(0.6))
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardBackground())
+            .cornerRadius(14)
+            .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 2)
+        }
+        .buttonStyle(.plain)
     }
     
     private func statCard(_ label: String, value: String, icon: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(tint)
-                .frame(width: 30, height: 30)
-                .background(tint.opacity(0.14))
-                .cornerRadius(8)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 38, height: 38)
+                .background(LinearGradient(colors: [tint, tint.opacity(0.72)], startPoint: .top, endPoint: .bottom))
+                .cornerRadius(11)
+                .shadow(color: tint.opacity(0.30), radius: 5, x: 0, y: 2)
             Text(value)
-                .font(.system(size: 30, weight: .bold))
+                .font(.system(size: 28, weight: .bold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text(label)
-                .font(.subheadline)
+                .font(.caption.weight(.medium))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -1189,13 +1442,18 @@ struct MacGuardRootView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground())
-        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 2)
     }
     
     private func severityCard() -> some View {
         let maxCount = max(model.severityCounts.values.max() ?? 0, 1)
+        let total = max(model.findings.count, 1)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Findings by severity").font(.headline)
+            HStack {
+                Text("Findings by severity").font(.headline)
+                Spacer()
+                Text("\(model.findings.count) total").font(.caption).foregroundColor(.secondary)
+            }
             if model.findings.isEmpty {
                 Text("No findings yet. Run a scan to populate this dashboard.")
                     .foregroundColor(.secondary)
@@ -1207,19 +1465,17 @@ struct MacGuardRootView: View {
                             .fill(color(for: severity))
                             .frame(width: 9, height: 9)
                         Text(severity.rawValue)
-                            .frame(width: 64, alignment: .leading)
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(Color.secondary.opacity(0.15))
-                                .frame(width: 130, height: 7)
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(color(for: severity))
-                                .frame(width: 130 * CGFloat(count) / CGFloat(maxCount), height: 7)
-                        }
+                            .font(.callout)
+                            .frame(width: 66, alignment: .leading)
+                        progressBar(fraction: Double(count) / Double(maxCount), tint: color(for: severity))
+                            .frame(height: 8)
                         Text("\(count)")
-                            .font(.system(.body, design: .monospaced))
+                            .font(.system(.callout, design: .monospaced))
+                            .frame(width: 34, alignment: .trailing)
+                        Text("\(count * 100 / total)%")
+                            .font(.caption.monospacedDigit())
                             .foregroundColor(.secondary)
-                        Spacer()
+                            .frame(width: 36, alignment: .trailing)
                     }
                 }
             }
@@ -1227,12 +1483,17 @@ struct MacGuardRootView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground())
-        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 2)
     }
     
     private func scannerCard() -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Top scanners").font(.headline)
+        let maxCount = max(model.scannerCounts.map(\.count).max() ?? 0, 1)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Top scanners").font(.headline)
+                Spacer()
+                Text("\(model.scannerCounts.count) active").font(.caption).foregroundColor(.secondary)
+            }
             if model.scannerCounts.isEmpty {
                 Text("No scanner results yet.")
                     .foregroundColor(.secondary)
@@ -1240,11 +1501,15 @@ struct MacGuardRootView: View {
                 ForEach(model.scannerCounts.prefix(8)) { entry in
                     HStack(spacing: 10) {
                         Text(entry.name)
+                            .font(.callout)
                             .lineLimit(1)
-                        Spacer()
+                            .frame(width: 150, alignment: .leading)
+                        progressBar(fraction: Double(entry.count) / Double(maxCount), tint: .indigo)
+                            .frame(height: 7)
                         Text("\(entry.count)")
-                            .font(.system(.body, design: .monospaced))
+                            .font(.system(.callout, design: .monospaced))
                             .foregroundColor(.secondary)
+                            .frame(width: 34, alignment: .trailing)
                     }
                 }
             }
@@ -1252,17 +1517,17 @@ struct MacGuardRootView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground())
-        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 2)
     }
     
     private func latestSessionCard(_ session: ScanSession) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.secondary)
-                .frame(width: 34, height: 34)
-                .background(Color.secondary.opacity(0.12))
-                .cornerRadius(9)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 38, height: 38)
+                .background(LinearGradient(colors: [.purple, .purple.opacity(0.72)], startPoint: .top, endPoint: .bottom))
+                .cornerRadius(11)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Latest session").font(.headline)
                 Text("\(String(session.sessionId.uuidString.prefix(8)).uppercased()) · \(dateText(session.startDate))")
@@ -1270,23 +1535,40 @@ struct MacGuardRootView: View {
                     .foregroundColor(.secondary)
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .trailing, spacing: 4) {
                 Text("\(session.findingsCount) findings").font(.subheadline).bold()
-                Text(session.status.rawValue).font(.caption).foregroundColor(.secondary)
+                Text("\(session.scannerModules.count) scanner(s)").font(.caption).foregroundColor(.secondary)
             }
+            sessionStatusPill(session.status.rawValue)
         }
         .padding(16)
         .frame(maxWidth: .infinity)
         .background(cardBackground())
-        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 2)
+    }
+
+    private func sessionStatusPill(_ status: String) -> some View {
+        let lower = status.lowercased()
+        let tint: Color = lower.contains("fail") || lower.contains("error") ? .red
+            : lower.contains("run") ? .blue
+            : lower.contains("complet") || lower.contains("success") || lower.contains("done") ? .green
+            : .secondary
+        return Text(status)
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(tint))
     }
     
     private func cardBackground() -> some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor))
+            .fill(LinearGradient(
+                colors: [Color(nsColor: .controlBackgroundColor), Color(nsColor: .windowBackgroundColor)],
+                startPoint: .top, endPoint: .bottom))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
+                    .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
             )
     }
     
@@ -1457,7 +1739,7 @@ struct MacGuardRootView: View {
     private func aboutTab() -> some View {
         VStack(alignment: .leading, spacing: 14) {
                 Text("About MacGuard Pro").font(.title2).bold()
-                Text("Version 1.0.1")
+                Text("Version 1.0.2")
                 Text("macOS malware scanner and security auditor: 11 scanners (files, processes, network, startup, code signing, credentials, Node, PHP, Docker, WordPress, system audit) with quarantine, allowlisting, hash/path suppression, threat-signature matching, and JSON/CSV/PDF reporting.")
                     .frame(maxWidth: 640, alignment: .leading)
                 developerCard()
@@ -1585,27 +1867,33 @@ struct MacGuardRootView: View {
 
     private func tabHeader(_ title: String, _ subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 26, weight: .semibold))
+            Text(title).font(.system(size: 28, weight: .bold))
             Text(subtitle).font(.subheadline).foregroundColor(.secondary)
+            Divider().padding(.top, 4)
         }
     }
 
-    private func primaryButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if model.isFeatureBusy {
-                ProgressView().controlSize(.small)
+    private func primaryButton(_ title: String, icon: String, featureID: String, tint: Color = .blue, action: @escaping () -> Void) -> some View {
+        let busy = model.isBusy(featureID)
+        return Button(action: action) {
+            HStack(spacing: 6) {
+                if busy {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                }
+                Text(title).font(.system(size: 13, weight: .semibold))
             }
-            Label(title, systemImage: icon)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
         }
-        .buttonStyle(.borderedProminent)
-        .disabled(model.isFeatureBusy)
+        .buttonStyle(PrimaryButtonStyle(tint: tint))
+        .disabled(busy)
     }
 
     private func smallAction(_ title: String, tint: Color = .blue, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(tint)
+            .buttonStyle(SmallButtonStyle(tint: tint))
     }
 
     private func progressBar(fraction: Double, tint: Color) -> some View {
@@ -1629,9 +1917,9 @@ struct MacGuardRootView: View {
         VStack(alignment: .leading, spacing: 16) {
             tabHeader("Smart Care", "One flow: malware scan, cleanup, duplicates, browsers, startup and system health.")
             HStack(spacing: 10) {
-                primaryButton("Run Smart Care", icon: "sparkles") { model.runSmartCare() }
-                if model.isFeatureBusy {
-                    Text("Working…").foregroundColor(.secondary)
+                primaryButton("Run Smart Care", icon: "sparkles", featureID: "smartcare") { model.runSmartCare() }
+                if model.isBusy("smartcare") {
+                    Text("Working — this can take a few minutes on a large disk…").foregroundColor(.secondary)
                 }
             }
             if let report = model.smartCareReport {
@@ -1703,7 +1991,7 @@ struct MacGuardRootView: View {
             VStack(alignment: .leading, spacing: 14) {
                 tabHeader("Cleanup", "System caches, app caches, logs, broken downloads, language files and leftover app data. Items are moved to Trash — never hard-deleted — and can be revealed in Finder first.")
                 HStack(spacing: 10) {
-                    primaryButton("Scan Cleanup", icon: "sparkles") { model.scanCleanup() }
+                    primaryButton("Scan Cleanup", icon: "sparkles", featureID: "cleanup-scan") { model.scanCleanup() }
                     Stepper("Minimum: \(Int(model.cleanupMinSizeMB)) MB", value: Binding(
                         get: { model.cleanupMinSizeMB },
                         set: { model.cleanupMinSizeMB = $0 }
@@ -1747,7 +2035,7 @@ struct MacGuardRootView: View {
                 HStack(spacing: 10) {
                     TextField("Folders (comma-separated, blank = Downloads/Documents/Desktop/Pictures/Movies/Music)",
                               text: Binding(get: { model.duplicateRootsText }, set: { model.duplicateRootsText = $0 }))
-                    primaryButton("Find Duplicates", icon: "doc.on.doc") { model.scanDuplicates() }
+                    primaryButton("Find Duplicates", icon: "doc.on.doc", featureID: "duplicates") { model.scanDuplicates() }
                 }
                 if model.duplicateGroups.isEmpty {
                     Text("No duplicates found (or not scanned yet).").foregroundColor(.secondary)
@@ -1771,7 +2059,7 @@ struct MacGuardRootView: View {
 
                 sectionTitle("My Clutter & Similar Images")
                 HStack(spacing: 10) {
-                    primaryButton("Scan Clutter", icon: "magnifyingglass") { model.scanClutter() }
+                    primaryButton("Scan Clutter", icon: "magnifyingglass", featureID: "clutter") { model.scanClutter() }
                     if !model.clutterItems.isEmpty {
                         Text("\(model.clutterItems.count) large/old file(s)").foregroundColor(.secondary)
                     }
@@ -1809,7 +2097,7 @@ struct MacGuardRootView: View {
 
                 sectionTitle("Browser Cleanup")
                 HStack(spacing: 10) {
-                    primaryButton("Inspect Browsers", icon: "safari") { model.scanBrowsers() }
+                    primaryButton("Inspect Browsers", icon: "safari", featureID: "browsers") { model.scanBrowsers() }
                     Toggle("Also clear history", isOn: Binding(
                         get: { model.clearBrowserHistory },
                         set: { model.clearBrowserHistory = $0 }
@@ -1860,13 +2148,19 @@ struct MacGuardRootView: View {
                 Button {
                     model.runProtectionScan()
                 } label: {
-                    if model.isScanning {
-                        ProgressView().controlSize(.small)
+                    HStack(spacing: 6) {
+                        if model.isScanning {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "shield.checkered").font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(model.isScanning ? "Scanning…" : "Run Protection Scan")
+                            .font(.system(size: 13, weight: .semibold))
                     }
-                    Label(model.isScanning ? "Scanning…" : "Run Protection Scan", systemImage: "shield.checkered")
+                    .padding(.horizontal, 14).padding(.vertical, 7)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.isScanning || model.isFeatureBusy)
+                .buttonStyle(PrimaryButtonStyle(tint: .blue))
+                .disabled(model.isScanning)
             }
             Text("Quick focuses on common locations; Normal is the full system sweep; Deep runs every scanner including credential, process and network inspection. Results land in the Findings tab.")
                 .foregroundColor(.secondary)
@@ -1917,8 +2211,8 @@ struct MacGuardRootView: View {
             VStack(alignment: .leading, spacing: 14) {
                 tabHeader("Performance", "Background and login items, memory relief and maintenance tasks (DNS cache, disk check, empty Trash).")
                 HStack(spacing: 10) {
-                    primaryButton("Load Startup Items", icon: "power") { model.loadStartupItems() }
-                    primaryButton("Run All Maintenance", icon: "wrench.and.screwdriver") { model.runAllMaintenance() }
+                    primaryButton("Load Startup Items", icon: "power", featureID: "startup") { model.loadStartupItems() }
+                    primaryButton("Run All Maintenance", icon: "wrench.and.screwdriver", featureID: "maintenance-all") { model.runAllMaintenance() }
                     smallAction("Refresh Snapshot") { model.refreshSystemSnapshot() }
                     if let snap = model.systemSnapshot {
                         Text("CPU \(Int(snap.cpuPercent))% · Memory \(Int(snap.memoryPercent))% (\(snap.memoryPressure)) · Disk free \(FileSizeHelper.formatted(snap.freeDiskBytes))")
@@ -1933,10 +2227,10 @@ struct MacGuardRootView: View {
                     GridItem(.flexible(), spacing: 12),
                     GridItem(.flexible(), spacing: 12),
                 ], spacing: 12) {
-                    maintenanceCard("Empty Trash", icon: "trash.fill", tint: .red, detail: "Permanently empties ~/.Trash") { model.runMaintenanceAction("Empty Trash") }
-                    maintenanceCard("Flush DNS Cache", icon: "network", tint: .blue, detail: "dscacheutil + mDNSResponder") { model.runMaintenanceAction("Flush DNS Cache") }
-                    maintenanceCard("Verify Disk", icon: "internaldrive", tint: .green, detail: "diskutil verifyVolume /") { model.runMaintenanceAction("Verify Disk Permissions") }
-                    maintenanceCard("Free Memory", icon: "memorychip.fill", tint: .purple, detail: "sync + purge inactive RAM") { model.runMaintenanceAction("Free Memory") }
+                    maintenanceCard("Empty Trash", icon: "trash.fill", tint: .red, detail: "Permanently empties ~/.Trash", featureID: "maintenance-Empty Trash") { model.runMaintenanceAction("Empty Trash") }
+                    maintenanceCard("Flush DNS Cache", icon: "network", tint: .blue, detail: "dscacheutil + mDNSResponder", featureID: "maintenance-Flush DNS Cache") { model.runMaintenanceAction("Flush DNS Cache") }
+                    maintenanceCard("Verify Disk", icon: "internaldrive", tint: .green, detail: "diskutil verifyVolume /", featureID: "maintenance-Verify Disk Permissions") { model.runMaintenanceAction("Verify Disk Permissions") }
+                    maintenanceCard("Free Memory", icon: "memorychip.fill", tint: .purple, detail: "sync + purge inactive RAM", featureID: "maintenance-Free Memory") { model.runMaintenanceAction("Free Memory") }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(model.maintenanceResults.prefix(6), id: \.action) { result in
@@ -1999,18 +2293,23 @@ struct MacGuardRootView: View {
         }
     }
 
-    private func maintenanceCard(_ title: String, icon: String, tint: Color, detail: String, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func maintenanceCard(_ title: String, icon: String, tint: Color, detail: String, featureID: String, action: @escaping () -> Void) -> some View {
+        let busy = model.isBusy(featureID)
+        return VStack(alignment: .leading, spacing: 8) {
             Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundColor(tint)
                 .frame(width: 30, height: 30).background(tint.opacity(0.14)).cornerRadius(8)
             Text(title).font(.headline)
             Text(detail).font(.caption).foregroundColor(.secondary)
-            smallAction("Run", tint: tint) { action() }
+            HStack(spacing: 6) {
+                if busy { ProgressView().controlSize(.small) }
+                smallAction(busy ? "Running…" : "Run", tint: tint) { action() }
+                    .disabled(busy)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground())
-        .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 2)
+        .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 2)
     }
 
     // MARK: - Applications (15)
@@ -2019,8 +2318,8 @@ struct MacGuardRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             tabHeader("Applications", "Uninstall apps with their leftover support files, reset misbehaving apps, and check for updates via each app's Sparkle feed.")
             HStack(spacing: 10) {
-                primaryButton("Load Apps", icon: "square.grid.2x2") { model.loadInstalledApps() }
-                primaryButton("Check for Updates", icon: "arrow.down.circle") { model.checkForAppUpdates() }
+                primaryButton("Load Apps", icon: "square.grid.2x2", featureID: "apps") { model.loadInstalledApps() }
+                primaryButton("Check for Updates", icon: "arrow.down.circle", featureID: "updates") { model.checkForAppUpdates() }
                 TextField("Search apps…", text: Binding(get: { model.appSearchText }, set: { model.appSearchText = $0 }))
                     .frame(width: 220)
                 if !model.installedApps.isEmpty {
@@ -2086,7 +2385,7 @@ struct MacGuardRootView: View {
             HStack(spacing: 10) {
                 TextField("/Users/you", text: Binding(get: { model.spaceRootPath }, set: { model.spaceRootPath = $0 }))
                     .frame(width: 420)
-                primaryButton("Map", icon: "map") { model.loadSpaceLens() }
+                primaryButton("Map", icon: "map", featureID: "space") { model.loadSpaceLens() }
                 smallAction("Up") { model.goUpSpace() }
                 smallAction("Finder") { model.revealInFinder(model.spaceRootPath) }
                 if !model.spaceNodes.isEmpty {
@@ -2145,7 +2444,7 @@ struct MacGuardRootView: View {
             VStack(alignment: .leading, spacing: 14) {
                 tabHeader("Cloud Cleanup", "Review local copies synced by iCloud Drive, Google Drive, OneDrive and Dropbox in one place. Clearing moves files to Trash; the cloud originals stay synced unless you delete them in the service's app.")
                 HStack(spacing: 10) {
-                    primaryButton("Scan Cloud Folders", icon: "icloud") { model.scanCloud() }
+                    primaryButton("Scan Cloud Folders", icon: "icloud", featureID: "cloud") { model.scanCloud() }
                     if !model.cloudItems.isEmpty {
                         smallAction("Clear All Listed", tint: .red) { model.clearCloudItems(model.cloudItems) }
                     }
@@ -2206,7 +2505,7 @@ struct MacGuardRootView: View {
             HStack(alignment: .firstTextBaseline) {
                 tabHeader("Monitor", "Live CPU load, memory pressure, battery, storage and the apps troubling your Mac right now.")
                 Spacer()
-                primaryButton("Refresh", icon: "arrow.clockwise") { model.refreshSystemSnapshot() }
+                primaryButton("Refresh", icon: "arrow.clockwise", featureID: "snapshot") { model.refreshSystemSnapshot() }
             }
             if let snap = model.systemSnapshot {
                 LazyVGrid(columns: [
@@ -2304,6 +2603,8 @@ struct MacGuardRootView: View {
     }
 
     private var statusBar: some View {
+        VStack(spacing: 6) {
+        Divider()
         HStack {
             Text(model.statusText)
                 .font(.caption)
@@ -2312,6 +2613,7 @@ struct MacGuardRootView: View {
             Text("\(model.findings.count) findings · \(model.quarantineRecords.count) quarantined")
                 .font(.caption)
                 .foregroundColor(.secondary)
+        }
         }
     }
     

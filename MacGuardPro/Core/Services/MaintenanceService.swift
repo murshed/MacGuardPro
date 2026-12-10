@@ -32,25 +32,36 @@ public enum MaintenanceService {
         return (process.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Empties ~/.Trash permanently (the one destructive action; UI confirms).
-    public static func emptyTrash() -> Result {
-        let trashDir = NSHomeDirectory() + "/.Trash"
+    /// Empties a trash directory permanently (the one destructive action; UI confirms).
+    /// Defaults to the user's ~/.Trash; the parameter exists so tests can
+    /// exercise it on a fixture directory instead of the real Trash.
+    public static func emptyTrash(trashDir: String = NSHomeDirectory() + "/.Trash") -> Result {
         var freed: Int64 = 0
         var removed = 0
+        var failed = 0
         if let names = try? FileManager.default.contentsOfDirectory(atPath: trashDir) {
             for name in names {
                 let path = (trashDir as NSString).appendingPathComponent(name)
-                freed += FileSizeHelper.size(atPath: path)
+                let size = FileSizeHelper.size(atPath: path)
                 do {
                     try FileManager.default.removeItem(atPath: path)
                     removed += 1
+                    freed += size
                 } catch {
-                    // Locked / in-use items are skipped and reported.
+                    failed += 1
                 }
             }
         }
-        return Result(action: "Empty Trash", success: true,
-                      detail: "Removed \(removed) item(s), freed \(FileSizeHelper.formatted(freed))")
+        var detail: String
+        if removed == 0 && failed == 0 {
+            detail = "Trash is already empty — nothing to remove"
+        } else if removed == 0 {
+            detail = "Nothing could be removed (\(failed) item(s) locked or in use)"
+        } else {
+            detail = "Removed \(removed) item(s), freed \(FileSizeHelper.formatted(freed))"
+        }
+        if failed > 0 { detail += " (\(failed) item(s) could not be removed — may be locked or in use)" }
+        return Result(action: "Empty Trash", success: failed == 0, detail: detail)
     }
 
     /// Flushes the DNS cache (needs no password for dscacheutil; killing

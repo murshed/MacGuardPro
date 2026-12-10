@@ -66,12 +66,13 @@ public struct SmartCareReport: Sendable {
 /// service stays scanner-agnostic.
 public enum SmartCareService {
     public static func run(
+        roots: [String] = ClutterFinder.defaultRoots,
         malwareScan: () async throws -> (total: Int, criticalHigh: Int)
     ) async throws -> SmartCareReport {
         let started = Date()
         async let malware = try await malwareScan()
         async let cleanup = CleanupService.scan()
-        async let duplicates = DuplicateFinder.find(in: ClutterFinder.defaultRoots)
+        async let duplicates = DuplicateFinder.find(in: roots)
         async let browsers = BrowserCleaner.footprints()
         let startup = await StartupManagerService.items()
         let snapshot = SystemMonitor.snapshot()

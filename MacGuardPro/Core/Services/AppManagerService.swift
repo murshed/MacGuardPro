@@ -120,24 +120,38 @@ public enum AppManagerService {
     }
 
     /// Checks each app's Sparkle feed (SUFeedURL) for a newer version.
+    /// Feeds are fetched in parallel chunks of 8 with a 10-second timeout
+    /// each, so one slow/dead feed can never stall the whole check.
     public static func availableUpdates(in apps: [InstalledApp]) async -> [AppUpdate] {
         var updates: [AppUpdate] = []
-        for app in apps {
+        let withFeeds = apps.compactMap { app -> (InstalledApp, String, URL)? in
             let infoPath = (app.path as NSString).appendingPathComponent("Contents/Info.plist")
             guard let data = try? Data(contentsOf: URL(filePath: infoPath)),
                   let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
                   let feed = dict["SUFeedURL"] as? String,
-                  let feedURL = URL(string: feed) else { continue }
-            guard let feedData = try? Data(contentsOf: feedURL),
-                  let text = String(data: feedData, encoding: .utf8) else { continue }
-            let latest = latestSparkleVersion(in: text)
-            if let latest, let current = app.version, latest != current {
-                updates.append(AppUpdate(name: app.name, path: app.path, currentVersion: app.version, latestVersion: latest, feedURL: feed))
-            } else if latest != nil {
-                updates.append(AppUpdate(name: app.name, path: app.path, currentVersion: app.version, latestVersion: latest, feedURL: feed))
+                  let feedURL = URL(string: feed) else { return nil }
+            return (app, feed, feedURL)
+        }
+        for chunkStart in stride(from: 0, to: withFeeds.count, by: 8) {
+            let chunk = Array(withFeeds[chunkStart..<min(chunkStart + 8, withFeeds.count)])
+            await withTaskGroup(of: AppUpdate?.self) { group in
+                for (app, feed, feedURL) in chunk {
+                    group.addTask {
+                        var request = URLRequest(url: feedURL, timeoutInterval: 10)
+                        request.setValue("MacGuardPro/1.0", forHTTPHeaderField: "User-Agent")
+                        guard let (data, _) = try? await URLSession.shared.data(for: request),
+                              let text = String(data: data, encoding: .utf8),
+                              let latest = latestSparkleVersion(in: text) else { return nil }
+                        if latest == app.version { return nil }
+                        return AppUpdate(name: app.name, path: app.path, currentVersion: app.version, latestVersion: latest, feedURL: feed)
+                    }
+                }
+                for await result in group {
+                    if let result { updates.append(result) }
+                }
             }
         }
-        return updates
+        return updates.sorted { $0.name < $1.name }
     }
 
     /// Extracts the newest enclosure sparkle:version from an appcast.

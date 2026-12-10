@@ -171,7 +171,7 @@ public enum SystemMonitor {
         process.waitUntilExit()
         guard let text = String(data: data, encoding: .utf8) else { return [] }
         var loads: [ProcessLoad] = []
-        for line in text.split(separator: "\n").dropFirst() {
+        for line in text.split(separator: "\n") where !line.hasPrefix("PID") {
             let parts = line.split(separator: " ", maxSplits: 3)
             guard parts.count == 4,
                   let pid = Int32(parts[0]),

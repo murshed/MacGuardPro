@@ -23,16 +23,20 @@ public enum DuplicateFinder {
         await Task.detached(priority: .utility) {
             let fm = FileManager.default
             var bySize: [Int64: [String]] = [:]
+            let skipDirs: Set<String> = ["node_modules", ".git", ".build", "Pods", "DerivedData", "vendor", "target"]
             for root in roots {
-                guard let enumerator = fm.enumerator(atPath: root) else { continue }
-                for case let file as String in enumerator {
-                    let full = (root as NSString).appendingPathComponent(file)
-                    var isDir: ObjCBool = false
-                    guard fm.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue else { continue }
-                    let attrs = try? fm.attributesOfItem(atPath: full)
-                    let size = Int64((attrs?[.size] as? NSNumber)?.int64Value ?? 0)
-                    if size >= minSizeBytes {
-                        bySize[size, default: []].append(full)
+                guard let enumerator = fm.enumerator(at: URL(filePath: root), includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isDirectoryKey], options: []) else { continue }
+                for case let url as URL in enumerator {
+                    let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
+                    if values?.isDirectory == true, skipDirs.contains(url.lastPathComponent) {
+                        enumerator.skipDescendants()
+                        continue
+                    }
+                    guard values?.isRegularFile == true else { continue }
+                    let size = Int64(values?.fileSize ?? 0)
+                    // Hashing multi-GB files is never worth it for duplicates.
+                    if size >= minSizeBytes, size < 2 * 1024 * 1024 * 1024 {
+                        bySize[size, default: []].append(url.path)
                     }
                 }
             }
@@ -77,12 +81,17 @@ public enum SimilarImageFinder {
         await Task.detached(priority: .utility) {
             let fm = FileManager.default
             var byKey: [String: [String]] = [:]
+            var seenImages = 0
             for root in roots {
                 guard let enumerator = fm.enumerator(atPath: root) else { continue }
                 for case let file as String in enumerator {
                     let ext = (file as NSString).pathExtension.lowercased()
                     guard imageExtensions.contains(ext) else { continue }
                     let full = (root as NSString).appendingPathComponent(file)
+                    if seenImages >= 4000 { break }
+                    let fsize = Int64(((try? fm.attributesOfItem(atPath: full))?[.size] as? NSNumber)?.int64Value ?? 0)
+                    if fsize > 30 * 1024 * 1024 { continue }
+                    seenImages += 1
                     if let key = fingerprint(path: full) {
                         byKey[key, default: []].append(full)
                     }
@@ -94,27 +103,30 @@ public enum SimilarImageFinder {
         }.value
     }
 
-    /// Bucket key: dimensions rounded to /64px + average RGB bucketed to /32.
+    /// Bucket key from a 96px thumbnail: dimensions rounded to /64px +
+    /// average RGB bucketed to /32. Thumbnails keep large photos fast.
     static func fingerprint(path: String) -> String? {
-        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        let width = image.width
-        let height = image.height
-        guard width > 0, height > 0 else { return nil }
+        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else { return nil }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 96,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else { return nil }
+        let origProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+        let origW = (origProps?[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue ?? image.width
+        let origH = (origProps?[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue ?? image.height
         var avgR = 0, avgG = 0, avgB = 0
         var sampleCount = 0
-        let stepX = max(width / 32, 1)
-        let stepY = max(height / 32, 1)
         if let provider = image.dataProvider,
            let data = provider.data,
            let bytes = CFDataGetBytePtr(data) {
             let bpr = image.bytesPerRow
-            let bpp = image.bitsPerPixel / 8
+            let bpp = max(image.bitsPerPixel / 8, 1)
             var y = 0
-            while y < height {
+            while y < image.height {
                 var x = 0
-                while x < width {
+                while x < image.width {
                     let offset = y * bpr + x * bpp
                     if offset + 2 < CFDataGetLength(data) {
                         avgR += Int(bytes[offset])
@@ -122,17 +134,17 @@ public enum SimilarImageFinder {
                         avgB += Int(bytes[offset + 2])
                         sampleCount += 1
                     }
-                    x += stepX
+                    x += 1
                 }
-                y += stepY
+                y += 1
             }
         }
         guard sampleCount > 0 else { return nil }
         let r = (avgR / sampleCount / 32) * 32
         let g = (avgG / sampleCount / 32) * 32
         let b = (avgB / sampleCount / 32) * 32
-        let w = (width / 64) * 64
-        let h = (height / 64) * 64
+        let w = (origW / 64) * 64
+        let h = (origH / 64) * 64
         return "\(w)x\(h)-\(r),\(g),\(b)"
     }
 }
